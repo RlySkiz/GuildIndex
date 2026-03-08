@@ -71,17 +71,19 @@ Notes:
 npm install
 ```
 3. Create `.env` from your template:
+
 On Linux:
 ```bash
 cp .env.example .env
 ```
 On Windows:
+
 Powershell - `Copy-Item .env.example .env`
 CMD - `copy .env.example .env`
 
 Or just copy + rename it.
 
-4. Fill required values in `.env` (`DISCORD_TOKEN` and `DISCORD_GUILD_ID`).
+4. Fill required values in `.env` (`DISCORD_BOT_TOKEN` and `DISCORD_GUILD_ID`).
 5. Start bot:
 ```bash
 npm start
@@ -106,6 +108,7 @@ With options:
 - set
 - top
 - reset
+
 (`/scan reset database` in case there are problems with data aquisition after a run stop/finish or process shutdown)
 
 ## Data Layout
