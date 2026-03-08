@@ -1,0 +1,20 @@
+{
+  "name": "guildindex",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Discord guild scanner bot for rolling history sync, live catch-up, and size estimation.",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node scripts/run-bot.js",
+    "stop": "node scripts/stop-bot.js",
+    "check": "node --check src/index.js && node --check src/config.js && node --check src/scan/scanner.js && node --check src/scan/byteEstimator.js && node --check src/storage/persistentStore.js && node --check src/storage/controlStore.js && node --check scripts/scan-guild.js && node --check scripts/run-bot.js && node --check scripts/command-handler.js && node --check scripts/commands/index.js && node --check scripts/commands/define-command.js && node --check scripts/commands/run.js && node --check scripts/commands/stop.js && node --check scripts/commands/reset.js && node --check scripts/commands/set-rate.js && node --check scripts/commands/set-update-rate.js && node --check scripts/commands/set-channel.js && node --check scripts/commands/set-update-channel.js && node --check scripts/commands/set-allowed-role.js && node --check scripts/commands/top.js && node --check scripts/commands/help.js && node --check scripts/stop-bot.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "discord.js": "^14.19.3",
+    "dotenv": "^16.4.5"
+  }
+}
