@@ -1,5 +1,5 @@
 const { resolveConfig } = require('./config');
-const { runGuildScan } = require('./scan/scanner');
+const { runGuildScan } = require('./scanner');
 
 module.exports = {
   resolveConfig,

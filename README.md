@@ -65,7 +65,7 @@ Notes:
 
 ## Setup
 
-1. Open console in project folder or `cd <Its Path>`
+1. Open a console in the project folder or `cd` into it.
 2. Install dependencies:
 ```bash
 npm install
@@ -88,13 +88,14 @@ Or just copy + rename it.
 ```bash
 npm start
 ```
-6. Use `/scan set updater-channel <chanenlID>` to decide in which channel it should post messages
-7. Run bot via `/scan run`
+6. Use `/scan set updater-channel <channelId>` to decide in which channel it should post status messages.
+7. Run the scan via `/scan run`.
 
 ## Console Commands
 
 - `npm start` -> bot startup
-- `npm stop` -> stop helper script - `Ctrl+C` when it doesn't behave
+- `npm run check` -> recursive syntax/import-cycle check for the live source tree
+- stop the bot with `Ctrl+C`
 
 ## Slash Commands
 
@@ -110,6 +111,25 @@ With options:
 - reset
 
 (`/scan reset database` in case there are problems with data aquisition after a run stop/finish or process shutdown)
+
+## Source Layout
+
+Active runtime entrypoints:
+
+- `src/run-bot.js` -> bot startup, command handling, runtime lifecycle
+- `src/scanner.js` -> scan orchestration
+
+Main source folders:
+
+- `src/classes/bot/*` -> bot runtime, idle updates, reset flow, scan lifecycle
+- `src/classes/scan/*` -> scan phases, status building, live catch-up, pacing, emoji sync
+- `src/classes/storage/*` -> persisted state, checkpoints, message shard storage
+- `src/commands/*` -> slash command modules
+- `src/util/*` -> shared helpers and logging
+
+Tooling:
+
+- `src/check-recursive.js` -> recursive project check used by `npm run check`
 
 ## Data Layout
 

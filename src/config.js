@@ -19,6 +19,8 @@ function parseBoolean(value, fallback) {
 
 const SCAN_DEFAULTS = {
   includeContent: true,
+  includeMessageText: false,
+  includeRawPayload: false,
   requestIntervalMs: 80,
   retryBufferMs: 250,
   maxRetriesPerRequest: 10,
@@ -78,6 +80,8 @@ function resolveConfig() {
   const snapshotPath = path.join(scanRootPath, 'snapshot');
   const outputPath = updaterPath;
   const includeContent = Boolean(SCAN_DEFAULTS.includeContent);
+  const includeMessageText = Boolean(SCAN_DEFAULTS.includeMessageText);
+  const includeRawPayload = Boolean(SCAN_DEFAULTS.includeRawPayload);
   const requestIntervalMs = Number(SCAN_DEFAULTS.requestIntervalMs);
   const retryBufferMs = Number(SCAN_DEFAULTS.retryBufferMs);
   const maxRetriesPerRequest = Number(SCAN_DEFAULTS.maxRetriesPerRequest);
@@ -105,6 +109,8 @@ function resolveConfig() {
     guildId,
     outputPath,
     includeContent,
+    includeMessageText,
+    includeRawPayload,
     requestIntervalMs,
     retryBufferMs,
     maxRetriesPerRequest,
