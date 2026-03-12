@@ -6,6 +6,9 @@ class State {
   }
 }
 
+const state = new State();
+
 module.exports = {
-  State
+  State,
+  ...state
 };

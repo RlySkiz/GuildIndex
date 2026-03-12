@@ -4,18 +4,16 @@ const { createLifecycleService } = require('./Scan/LifecycleService');
 
 class Scan {
   constructor() {
-    Object.assign(this, scanData);
-  }
-
-  createDeletionSweepService(context = {}) {
-    return createDeletionSweepService(context);
-  }
-
-  createLifecycleService(context = {}) {
-    return createLifecycleService(context);
+    Object.assign(this, scanData, {
+      createDeletionSweepService,
+      createLifecycleService
+    });
   }
 }
 
+const scan = new Scan();
+
 module.exports = {
-  Scan
+  Scan,
+  ...scan
 };

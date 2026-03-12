@@ -31,6 +31,13 @@ function isThreadCapableParent(channel) {
   ].includes(channel.type);
 }
 
+function isThreadOnlyParentChannel(channel) {
+  return [
+    ChannelType.GuildForum,
+    ChannelType.GuildMedia
+  ].includes(channel?.type);
+}
+
 function isMessageContainerChannel(channel) {
   if (!channel) return false;
   if (channel.isThread?.()) return false;
@@ -56,6 +63,7 @@ function toChannelDescriptor(channel) {
 module.exports = {
   sortLocationsByResumeOldestFirst,
   isThreadCapableParent,
+  isThreadOnlyParentChannel,
   isMessageContainerChannel,
   isScannableParentChannel,
   toChannelDescriptor

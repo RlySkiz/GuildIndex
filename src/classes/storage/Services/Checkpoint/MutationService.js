@@ -25,6 +25,26 @@ function applyCheckpointCounterDelta(counters = {}, delta = {}) {
   };
 }
 
+function cloneTrackedIds(values = [], limit = 10) {
+  const output = [];
+  const seen = new Set();
+  const normalizedLimit = Math.max(1, Math.floor(Number(limit || 10)));
+
+  for (const value of Array.isArray(values) ? values : []) {
+    const normalized = String(value || '').trim();
+    if (!normalized || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    output.push(normalized);
+    if (output.length >= normalizedLimit) {
+      break;
+    }
+  }
+
+  return output;
+}
+
 function buildUpsertCheckpointResult(params = {}) {
   const {
     id,
@@ -45,6 +65,9 @@ function buildUpsertCheckpointResult(params = {}) {
     messageShardPath: buildCheckpointShardPath(id, patch, base, resolveMessageShardRelativePath),
     updatedAt: new Date().toISOString()
   };
+
+  next.first10MessageIds = cloneTrackedIds(next.first10MessageIds || [], 10);
+  next.last10ScannedIds = cloneTrackedIds(next.last10ScannedIds || [], 10);
 
   const prevRetry = getRetryContribution(base);
   const nextRetry = getRetryContribution(next);

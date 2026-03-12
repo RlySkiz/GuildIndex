@@ -1,6 +1,8 @@
 const path = require('path');
 const { version: appVersion } = require('../package.json');
 
+const DISCORD_MESSAGE_MAX_CHARS = 2000;
+
 function parseBoolean(value, fallback) {
   if (value == null || value === '') {
     return fallback;
@@ -65,6 +67,7 @@ const SCAN_DEFAULTS = {
   historyStatusUpdateTimeoutMs: 1_500,
   historyTopEmojiResolveTimeoutMs: 3000,
   firstBoundaryReplaceThreshold: 2000,
+  discordMessageMaxChars: DISCORD_MESSAGE_MAX_CHARS,
   syncTop20ApplicationEmojis: true,
   appEmojiPoolLimit: 100
 };
@@ -77,7 +80,6 @@ function resolveConfig() {
   const scanRootPath = path.join(defaultOutputRoot, 'scan');
   const updaterPath = path.join(scanRootPath, 'updater.json');
   const checkpointsPath = path.join(scanRootPath, 'checkpoints.json');
-  const snapshotPath = path.join(scanRootPath, 'snapshot');
   const outputPath = updaterPath;
   const includeContent = Boolean(SCAN_DEFAULTS.includeContent);
   const includeMessageText = Boolean(SCAN_DEFAULTS.includeMessageText);
@@ -98,7 +100,7 @@ function resolveConfig() {
   const maxDynamicRps = Number(SCAN_DEFAULTS.maxDynamicRps);
   const errorRetryRounds = Number(SCAN_DEFAULTS.errorRetryRounds);
   const controlStatePath = guildSettingsPath;
-  const botPidPath = path.join(defaultOutputRoot, 'bot.pid');
+  const processMarkerPath = path.join(process.cwd(), 'processId');
   const syncTop20ApplicationEmojis = SCAN_DEFAULTS.syncTop20ApplicationEmojis;
   const appEmojiPoolLimit = Math.min(100, Math.max(1, Number(SCAN_DEFAULTS.appEmojiPoolLimit || 100)));
   const checkpointSnapshotIntervalMs = Number(SCAN_DEFAULTS.checkpointSnapshotIntervalMs);
@@ -124,7 +126,6 @@ function resolveConfig() {
     updaterPath,
     statePath,
     checkpointsPath,
-    snapshotPath,
     messagesRootPath,
     emojiSyncPath,
     channelUpdatesPath,
@@ -133,7 +134,7 @@ function resolveConfig() {
     maxDynamicRps,
     errorRetryRounds,
     controlStatePath,
-    botPidPath,
+    processMarkerPath,
     syncTop20ApplicationEmojis,
     appEmojiPoolLimit,
     consoleProgressIntervalMs: Number(SCAN_DEFAULTS.consoleProgressIntervalMs),
@@ -166,6 +167,7 @@ function resolveConfig() {
     historyStatusUpdateTimeoutMs: SCAN_DEFAULTS.historyStatusUpdateTimeoutMs,
     historyTopEmojiResolveTimeoutMs: SCAN_DEFAULTS.historyTopEmojiResolveTimeoutMs,
     firstBoundaryReplaceThreshold: Number(SCAN_DEFAULTS.firstBoundaryReplaceThreshold || 2000),
+    discordMessageMaxChars: Number(SCAN_DEFAULTS.discordMessageMaxChars || DISCORD_MESSAGE_MAX_CHARS),
     checkpointSnapshotIntervalMs,
     checkpointSnapshotKeep,
     appVersion
@@ -173,5 +175,6 @@ function resolveConfig() {
 }
 
 module.exports = {
+  DISCORD_MESSAGE_MAX_CHARS,
   resolveConfig
 };

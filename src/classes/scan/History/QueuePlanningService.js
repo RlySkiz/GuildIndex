@@ -1,11 +1,53 @@
 const { Helper } = require('../../../util/Helper');
 const {
+  hasMeaningfulChannelUpdateRecord,
+  indexChannelUpdateRecords
+} = require('../../storage/Services/Control/StateService');
+const {
   sortLocationsByResumeOldestFirst,
-  isScannableParentChannel
+  isScannableParentChannel,
+  isThreadOnlyParentChannel
 } = require('../Flow/LocationService');
 const {
-  hasStoredBoundaryForCheckpoint
+  hasStoredBoundaryForCheckpoint,
+  currentHeadMatchesStoredBoundary
 } = require('../Flow/BoundaryService');
+
+const normalizeStartupBacklogRecords = indexChannelUpdateRecords;
+
+function hasMeaningfulStartupBacklogRecord(record = null) {
+  return hasMeaningfulChannelUpdateRecord(record);
+}
+
+function collectStartupBacklogState(channelId, threadMap, startupBacklogByLocation = new Map()) {
+  const state = {
+    hasAnyRecord: false,
+    hasTouched: false
+  };
+
+  const markRecord = (record) => {
+    if (!record) {
+      return;
+    }
+    state.hasAnyRecord = true;
+    if (hasMeaningfulStartupBacklogRecord(record)) {
+      state.hasTouched = true;
+    }
+  };
+
+  markRecord(startupBacklogByLocation.get(channelId) || null);
+
+  const threads = threadMap?.get?.(channelId);
+  if (!threads || typeof threads.keys !== 'function') {
+    return state;
+  }
+
+  for (const threadId of threads.keys()) {
+    markRecord(startupBacklogByLocation.get(String(threadId || '').trim()) || null);
+  }
+
+  return state;
+}
 
 function collectRetryTargets(allChannels, threadMap, store, ignoredIds = new Set()) {
   const checkpoints = store.getCheckpoints();
@@ -138,33 +180,156 @@ function getRetryPendingCounts(allChannels, threadMap, store, ignoredIds = new S
   };
 }
 
-function classifyHistoryBackfillChannel(channel, store) {
+function collectChildThreadCheckpointState(channelId, threadMap, store, ignoredIds = new Set()) {
+  const state = {
+    hasAnyHistory: false,
+    hasIncomplete: false,
+    hasMessages: false,
+    oldestResumeBeforeId: ''
+  };
+  const threads = threadMap?.get?.(channelId);
+  if (!threads || typeof threads.values !== 'function') {
+    return state;
+  }
+
+  for (const thread of threads.values()) {
+    const threadId = String(thread?.id || '').trim();
+    if (!threadId || ignoredIds.has(threadId) || ignoredIds.has(String(thread?.parentId || '').trim())) {
+      continue;
+    }
+
+    const checkpoint = store.getCheckpoint(threadId) || {};
+    const hasCheckpoint = Object.keys(checkpoint || {}).length > 0;
+    if (!hasCheckpoint) {
+      continue;
+    }
+
+    state.hasAnyHistory = true;
+    if (Math.max(0, Number(checkpoint.messageCount || 0)) > 0) {
+      state.hasMessages = true;
+    }
+
+    const resumeBeforeId = String(checkpoint.resumeBeforeId || '').trim();
+    const hasResumeCursor = Boolean(resumeBeforeId);
+    const hasBoundary = hasStoredBoundaryForCheckpoint(checkpoint);
+    const hasMessages = Math.max(0, Number(checkpoint.messageCount || 0)) > 0;
+    const headBoundaryStillMatches = currentHeadMatchesStoredBoundary(thread, checkpoint);
+    const treatTrustedBoundaryAsComplete = Boolean(
+      !Boolean(checkpoint.completed) &&
+      !Boolean(checkpoint.needsRetry) &&
+      !hasResumeCursor &&
+      hasBoundary &&
+      hasMessages &&
+      headBoundaryStillMatches
+    );
+
+    if (resumeBeforeId) {
+      if (!state.oldestResumeBeforeId) {
+        state.oldestResumeBeforeId = resumeBeforeId;
+      } else {
+        try {
+          if (BigInt(resumeBeforeId) < BigInt(state.oldestResumeBeforeId)) {
+            state.oldestResumeBeforeId = resumeBeforeId;
+          }
+        } catch {
+          if (resumeBeforeId < state.oldestResumeBeforeId) {
+            state.oldestResumeBeforeId = resumeBeforeId;
+          }
+        }
+      }
+    }
+
+    if (
+      (!Boolean(checkpoint.completed) && !treatTrustedBoundaryAsComplete) ||
+      Boolean(checkpoint.needsRetry) ||
+      hasResumeCursor
+    ) {
+      state.hasIncomplete = true;
+    }
+  }
+
+  return state;
+}
+
+function classifyHistoryBackfillChannel(channel, store, options = {}) {
   const channelId = String(channel?.id || '').trim();
+  const ignoredIds = options.ignoredIds || new Set();
+  const childThreadState = collectChildThreadCheckpointState(channelId, options.threadMap, store, ignoredIds);
+  const liveUpdatedLocationIds = options.liveCaptureState?.updatedLocationIds;
+  const startupBacklogState = collectStartupBacklogState(
+    channelId,
+    options.threadMap,
+    options.startupBacklogByLocation
+  );
   const checkpoint = store.getCheckpoint(channelId) || {};
   const hasCheckpoint = Object.keys(checkpoint || {}).length > 0;
   const isCompleted = Boolean(checkpoint.completed);
   const hasResumeCursor = Boolean(String(checkpoint.resumeBeforeId || '').trim());
   const hasBoundary = hasStoredBoundaryForCheckpoint(checkpoint);
-  const hasMessages = Math.max(0, Number(checkpoint.messageCount || 0)) > 0;
-  const isNewLocation = !hasCheckpoint || (!hasBoundary && !hasMessages && !hasResumeCursor && !isCompleted);
-  const isIncomplete = hasResumeCursor || !isCompleted;
+  const hasMessages =
+    Math.max(0, Number(checkpoint.messageCount || 0)) > 0 ||
+    childThreadState.hasMessages;
+  const hasAnyPersistedHistory = hasCheckpoint || childThreadState.hasAnyHistory;
+  const isThreadOnlyParent = isThreadOnlyParentChannel(channel);
+  const isNewLocation =
+    !hasAnyPersistedHistory ||
+    (!hasBoundary && !hasMessages && !hasResumeCursor && !isCompleted && !childThreadState.hasIncomplete);
+  const backlogTouched = Boolean(
+    startupBacklogState.hasTouched ||
+    liveUpdatedLocationIds?.has?.(channelId) ||
+    Array.from(options.threadMap?.get?.(channelId)?.keys?.() || []).some((threadId) => liveUpdatedLocationIds?.has?.(threadId))
+  );
+  const headBoundaryStillMatches = currentHeadMatchesStoredBoundary(channel, checkpoint);
+  const treatThreadOnlyParentAsComplete = Boolean(
+    isThreadOnlyParent &&
+    !hasCheckpoint &&
+    childThreadState.hasAnyHistory &&
+    !childThreadState.hasIncomplete &&
+    !backlogTouched
+  );
+  const treatTrustedBoundaryAsComplete = Boolean(
+    !isCompleted &&
+    !Boolean(checkpoint?.needsRetry) &&
+    !hasResumeCursor &&
+    hasBoundary &&
+    hasMessages &&
+    headBoundaryStillMatches &&
+    !childThreadState.hasIncomplete &&
+    !backlogTouched
+  );
+  const effectiveCompleted = isCompleted || treatThreadOnlyParentAsComplete || treatTrustedBoundaryAsComplete;
+  const isIncomplete = !effectiveCompleted && (
+    childThreadState.hasIncomplete ||
+    hasCheckpoint ||
+    (hasAnyPersistedHistory && !isThreadOnlyParent)
+  );
 
   let priority = 99;
-  if (isNewLocation) {
+  if (isIncomplete) {
     priority = 0;
-  } else if (isIncomplete) {
+  } else if (isNewLocation) {
     priority = 1;
   }
 
   return {
     channel,
     priority,
-    checkpoint
+    checkpoint,
+    childThreadState,
+    backlogTouched,
+    headBoundaryStillMatches,
+    treatThreadOnlyParentAsComplete,
+    treatTrustedBoundaryAsComplete,
+    isNewLocation,
+    isIncomplete,
+    effectiveCompleted
   };
 }
 
-function summarizeHistoryBackfillQueue(allChannels, store, ignoredIds = new Set(), onlyChannelId = null) {
-  const normalizedOnly = String(onlyChannelId || '').trim() || null;
+function summarizeHistoryBackfillQueue(allChannels, store, options = {}) {
+  const ignoredIds = options.ignoredIds || new Set();
+  const normalizedOnly = String(options.singleChannelModeChannelId || options.onlyChannelId || '').trim() || null;
+  const startupBacklogByLocation = normalizeStartupBacklogRecords(options.startupBacklogRecords);
 
   let total = 0;
   let incremental = 0;
@@ -189,16 +354,19 @@ function summarizeHistoryBackfillQueue(allChannels, store, ignoredIds = new Set(
       continue;
     }
 
-    const classified = classifyHistoryBackfillChannel(channel, store);
+    const classified = classifyHistoryBackfillChannel(channel, store, {
+      ...options,
+      startupBacklogByLocation
+    });
     if (classified.priority >= 99) {
       completed += 1;
       continue;
     }
 
     total += 1;
-    if (classified.priority === 0) {
+    if (classified.isNewLocation) {
       full += 1;
-    } else {
+    } else if (classified.isIncomplete) {
       incremental += 1;
     }
   }
@@ -214,6 +382,7 @@ function summarizeHistoryBackfillQueue(allChannels, store, ignoredIds = new Set(
 function buildHistoryBackfillQueue(allChannels, store, options = {}) {
   const ignoredIds = options.ignoredIds || new Set();
   const onlyChannelId = String(options.singleChannelModeChannelId || options.onlyChannelId || '').trim() || null;
+  const startupBacklogByLocation = normalizeStartupBacklogRecords(options.startupBacklogRecords);
 
   const scoped = [];
   for (const channel of allChannels) {
@@ -234,7 +403,10 @@ function buildHistoryBackfillQueue(allChannels, store, options = {}) {
       continue;
     }
 
-    const classified = classifyHistoryBackfillChannel(channel, store);
+    const classified = classifyHistoryBackfillChannel(channel, store, {
+      ...options,
+      startupBacklogByLocation
+    });
     if (classified.priority >= 99) {
       continue;
     }
@@ -246,11 +418,17 @@ function buildHistoryBackfillQueue(allChannels, store, options = {}) {
       return a.priority - b.priority;
     }
 
-    const aResumeTs = a.checkpoint?.resumeBeforeId
-      ? Helper.snowflakeToTimestampMs(a.checkpoint.resumeBeforeId)
+    if (a.backlogTouched !== b.backlogTouched) {
+      return a.backlogTouched ? -1 : 1;
+    }
+
+    const aResumeId = String(a.checkpoint?.resumeBeforeId || a.childThreadState?.oldestResumeBeforeId || '').trim();
+    const bResumeId = String(b.checkpoint?.resumeBeforeId || b.childThreadState?.oldestResumeBeforeId || '').trim();
+    const aResumeTs = aResumeId
+      ? Helper.snowflakeToTimestampMs(aResumeId)
       : Number.MAX_SAFE_INTEGER;
-    const bResumeTs = b.checkpoint?.resumeBeforeId
-      ? Helper.snowflakeToTimestampMs(b.checkpoint.resumeBeforeId)
+    const bResumeTs = bResumeId
+      ? Helper.snowflakeToTimestampMs(bResumeId)
       : Number.MAX_SAFE_INTEGER;
     if (aResumeTs !== bResumeTs) {
       return aResumeTs - bResumeTs;

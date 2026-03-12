@@ -1,24 +1,14 @@
-const { defineCommand } = require('./define-command');
+const { command } = require('./_command');
+const { CommandHelper } = require('./_shared');
+const { executeRolesReset } = require('./reset/roles');
+const { executeChannelsReset } = require('./reset/channels');
+const { executeSettingsReset } = require('./reset/settings');
+const { executeEmoteReset } = require('./reset/emote');
+const { executeDatabaseReset } = require('./reset/database');
 
-function scheduleDelete(messageRef, delayMs) {
-  if (!messageRef || typeof messageRef.delete !== 'function') {
-    return;
-  }
+const RESET_TARGETS = new Set(['database', 'emote', 'settings', 'channels', 'roles']);
 
-  const waitMs = Math.max(250, Number(delayMs || 0));
-  setTimeout(() => {
-    void messageRef.delete().catch(() => {
-    });
-  }, waitMs);
-}
-
-async function replyTemporary(message, content, delayMs = 8_000) {
-  const sent = await message.reply(content);
-  scheduleDelete(sent, delayMs);
-  return sent;
-}
-
-module.exports = defineCommand({
+module.exports = command({
   path: ['reset'],
   slash: [
     {
@@ -59,57 +49,28 @@ module.exports = defineCommand({
   ],
   execute: async ({ message, parts, ctx }) => {
     const resetTarget = (parts[2] || '').toLowerCase();
-    if (!resetTarget || (resetTarget !== 'database' && resetTarget !== 'emote' && resetTarget !== 'settings' && resetTarget !== 'channels' && resetTarget !== 'roles')) {
-      await replyTemporary(message, 'Usage: `/scan reset <database|emote|settings|channels|roles>`');
+    if (!RESET_TARGETS.has(resetTarget)) {
+      await CommandHelper.replyTemporary(message, 'Usage: `/scan reset <database|emote|settings|channels|roles>`');
       return;
     }
 
     if (resetTarget === 'roles') {
-      const result = await ctx.controlStore.setAllowedRoleId(null);
-      if (!result.changed) {
-        await replyTemporary(message, 'Allowed role is already cleared. Access is Administrator-only.');
-        return;
-      }
-
-      await replyTemporary(message, 'Allowed role cleared. Access is now Administrator-only.');
+      await executeRolesReset({ message, ctx });
       return;
     }
 
     if (resetTarget === 'channels') {
-      const ignored = ctx.controlStore.getIgnoredChannelIds();
-      for (const id of ignored) {
-        await ctx.controlStore.removeIgnoredChannelId(id);
-        ctx.activeIgnoredIds.delete(id);
-      }
-
-      await ctx.controlStore.setSingleChannelModeChannelId(null);
-      ctx.setActiveSingleChannelModeChannelId?.(null);
-      const refresh = await ctx.refreshIdleScopeFromCheckpoints?.('reset-channels');
-
-      await replyTemporary(
-        message,
-        'Channel filters reset. No channels are ignored and channel-only mode is disabled.' +
-        `${refresh?.applied ? ` Idle backlog refreshed (+${refresh.added}).` : ''}`
-      );
+      await executeChannelsReset({ message, ctx });
       return;
     }
 
     if (resetTarget === 'settings') {
-      const stopResult = await ctx.stopActiveScanForReset();
-      await ctx.controlStore.setAllowedRoleId(null);
-      ctx.setActiveRequestPacer(null);
-
-      await replyTemporary(
-        message,
-        `Settings reset to defaults. ${stopResult.hadActiveScan ? 'The active scan was stopped for this reset. ' : ''}` +
-        'Access is now Administrator-only and custom runtime scan speed is cleared. ' +
-        'Admins can resume with `/scan run`, or re-enable role access with `/scan set allowed-role`.'
-      );
+      await executeSettingsReset({ message, ctx });
       return;
     }
 
     if (ctx.isResetInProgress()) {
-      await replyTemporary(message, 'A reset confirmation is already in progress.');
+      await CommandHelper.replyTemporary(message, 'A reset confirmation is already in progress.');
       return;
     }
 
@@ -118,89 +79,11 @@ module.exports = defineCommand({
       const persistedStatusTarget = await ctx.readPersistedStatusMessage(ctx.config.guildSettingsPath);
 
       if (resetTarget === 'emote') {
-        const firstPrompt = await message.reply(
-          'This will purge all bot application emojis. Are you sure? React with ✅ to continue or ❌ to cancel.'
-        );
-        scheduleDelete(firstPrompt, 10_000);
-        await ctx.addResetReactions(firstPrompt);
-        const firstReaction = await ctx.waitForResetReaction(firstPrompt, message.author.id);
-
-        if (!firstReaction || firstReaction.emoji?.name === '❌') {
-          await replyTemporary(message, 'Reset cancelled.');
-          return;
-        }
-
-        const secondPrompt = await message.reply(
-          'Emoji purge can take a long time due Discord rate limits. React with ✅ again to confirm, or ❌ to cancel.'
-        );
-        scheduleDelete(secondPrompt, 10_000);
-        await ctx.addResetReactions(secondPrompt);
-        const secondReaction = await ctx.waitForResetReaction(secondPrompt, message.author.id);
-
-        if (!secondReaction || secondReaction.emoji?.name === '❌') {
-          await replyTemporary(message, 'Reset cancelled.');
-          return;
-        }
-
-        const stopResult = await ctx.stopActiveScanForReset();
-        const emojiResult = await ctx.resetEmojiStorage();
-        await ctx.postResetUpdaterNotice(
-          persistedStatusTarget,
-          ctx.controlStore.getStatusChannelId() || message.channelId
-        );
-
-        await replyTemporary(
-          message,
-          `Emoji reset complete. ${stopResult.hadActiveScan ? 'The active scan was stopped for this reset. ' : ''}` +
-          `Cleared ${emojiResult.clearedCount || 0} application emoji item(s).`
-        );
+        await executeEmoteReset({ message, ctx, persistedStatusTarget });
         return;
       }
 
-      const firstPrompt = await message.reply(
-        'This will reset the currently stored scan database. Are you sure? React with ✅ to continue or ❌ to cancel.'
-      );
-      scheduleDelete(firstPrompt, 10_000);
-      await ctx.addResetReactions(firstPrompt);
-      const firstReaction = await ctx.waitForResetReaction(firstPrompt, message.author.id);
-
-      if (!firstReaction || firstReaction.emoji?.name === '❌') {
-        await replyTemporary(message, 'Reset cancelled.');
-        return;
-      }
-
-      const firstScanStartMs = await ctx.readFirstKnownScanStartMs(
-        ctx.config.statePath,
-        ctx.config.snapshotPath
-      );
-      const secondPrompt = await message.reply(
-        `Again, this will completely reset accumulated scan storage since ${ctx.formatDiscordFullTime(firstScanStartMs)}. ` +
-        'If you are absolutely sure, react with ✅ again. React ❌ to cancel.'
-      );
-      scheduleDelete(secondPrompt, 10_000);
-      await ctx.addResetReactions(secondPrompt);
-      const secondReaction = await ctx.waitForResetReaction(secondPrompt, message.author.id);
-
-      if (!secondReaction || secondReaction.emoji?.name === '❌') {
-        await replyTemporary(message, 'Reset cancelled.');
-        return;
-      }
-
-      await ctx.stopActiveScanForReset();
-      await ctx.resetStoredScanData({ includeEmojiStorage: false });
-      await ctx.ensureFreshResetBaselineState(ctx.config.statePath, ctx.config.checkpointsPath);
-      await ctx.controlStore.setCompactMode(false);
-      ctx.setActiveCompactMode?.(false);
-      await ctx.postResetUpdaterNotice(
-        persistedStatusTarget,
-        ctx.controlStore.getStatusChannelId() || message.channelId,
-        { replaceExisting: true, deleteOnly: true }
-      );
-      await ctx.writeStrictResetBaselineArtifacts(ctx.config.statePath, ctx.config.checkpointsPath);
-      await replyTemporary(
-        message,
-        'Database reset complete. Existing updater message was removed. Use /scan run to start a new scan.'
-      );
+      await executeDatabaseReset({ message, ctx, persistedStatusTarget });
     } finally {
       ctx.setResetInProgress(false);
     }

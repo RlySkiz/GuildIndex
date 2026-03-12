@@ -36,7 +36,6 @@ async function runIdleEmojiSyncMaintenance(config = {}, deps = {}) {
     appVersion: config.appVersion,
     snapshotIntervalMs: config.checkpointSnapshotIntervalMs,
     maxSnapshots: config.checkpointSnapshotKeep,
-    snapshotDir: config.snapshotPath,
     enableSnapshots: false
   });
 
@@ -52,8 +51,8 @@ async function runIdleEmojiSyncMaintenance(config = {}, deps = {}) {
 
   const scanOptions = {
     maxRetriesPerRequest: Math.max(1, Number(config.maxRetriesPerRequest || 10)),
-    requestOperationTimeoutMs: Math.max(1_000, Number(config.requestOperationTimeoutMs || 20_000)),
-    timeoutRetriesPerRequest: Math.max(0, Number(config.timeoutRetriesPerRequest || 1)),
+    requestOperationTimeoutMs: Math.max(1_000, Math.min(5_000, Number(config.requestOperationTimeoutMs || 20_000))),
+    timeoutRetriesPerRequest: 0,
     logger: idleLogger.child('api'),
     shouldCancel
   };
@@ -118,8 +117,8 @@ async function runIdleEmojiSyncMaintenance(config = {}, deps = {}) {
     const seedEntries = await readTopEmojiSeedFromOutput(outputPath, 100);
     const result = await syncer.drainPending({
       desiredPoolEntries: seedEntries,
-      maxDurationMs: Math.max(10_000, Number(config.emojiSyncResumeMaxDurationMs || 120_000)),
-      maxPasses: Math.max(25, Number(config.emojiSyncResumeMaxPasses || 400)),
+      maxDurationMs: Math.max(2_500, Math.min(8_000, Number(config.emojiSyncResumeMaxDurationMs || 120_000))),
+      maxPasses: Math.max(1, Math.min(25, Number(config.emojiSyncResumeMaxPasses || 400))),
       forceDelete: false
     });
     await syncer.persistQueueState();

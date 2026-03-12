@@ -28,10 +28,10 @@ function createOptionsService(context = {}) {
 
     const analysis = analyzeMessageArtifacts(message);
     const reactions = emoji.extractMessageReactions(message, { buildCustomEmojiUrl });
-    stats.StatsAggregationService.applyArtifactAnalysisToStats(runningStats, analysis, 'history', reactions);
+    stats.applyArtifactAnalysisToStats(runningStats, analysis, 'history', reactions);
     enqueueEmojiAssetSizeResolutionFromArtifacts(analysis, reactions);
 
-    stats.StatsAggregationService.updateTopLocationStats(runningStats, {
+    stats.updateTopLocationStats(runningStats, {
       locationId: message.channelId,
       name: message.channel?.name || null,
       parentId: message.channel?.parentId || null,
@@ -42,7 +42,7 @@ function createOptionsService(context = {}) {
       gifDelta: Number(analysis.gifCount || 0)
     });
 
-    stats.StatsAggregationService.updateTopReactedMessages(runningStats, {
+    stats.updateTopReactedMessages(runningStats, {
       messageId: message.id,
       messageUrl: liveReportProjectionService.buildMessageUrl(message.guildId, message.channelId, message.id),
       channelId: message.channelId,

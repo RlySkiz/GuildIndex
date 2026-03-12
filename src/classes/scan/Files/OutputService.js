@@ -1,8 +1,253 @@
+const { Helper } = require('../../../util/Helper');
+
+const PERSISTED_SUMMARY_NUMERIC_FIELDS = [
+  'totalMessages',
+  'totalEstimatedBytes',
+  'attachmentCount',
+  'attachmentBytes',
+  'attachmentImageCount',
+  'attachmentImageBytes',
+  'attachmentVideoCount',
+  'attachmentVideoBytes',
+  'attachmentOtherCount',
+  'attachmentOtherBytes',
+  'gifCount',
+  'gifBytes',
+  'stickerCount',
+  'stickerBytes',
+  'emojiCount',
+  'reactionEmojiCount',
+  'uniqueEmojiCount',
+  'uniqueEmojiAssetBytes',
+  'uniqueEmojiBytes',
+  'apiPayloadBytes',
+  'channelCount',
+  'threadCount'
+];
+
+const ARTIFACT_STATS_NUMERIC_FIELDS = [
+  'historyMessagesScanned',
+  'liveMessagesApplied',
+  'totalEstimatedBytes',
+  'apiPayloadBytes',
+  'attachmentCount',
+  'attachmentBytes',
+  'attachmentImageCount',
+  'attachmentImageBytes',
+  'attachmentVideoCount',
+  'attachmentVideoBytes',
+  'attachmentOtherCount',
+  'attachmentOtherBytes',
+  'gifCount',
+  'gifBytes',
+  'stickerCount',
+  'stickerBytes',
+  'emojiCount',
+  'reactionEmojiCount',
+  'uniqueEmojiCount',
+  'uniqueEmojiAssetBytes',
+  'uniqueEmojiBytes',
+  'totalMessages'
+];
+
+function mergePersistedSummaryFields(...summaries) {
+  const sources = summaries.filter((entry) => entry && typeof entry === 'object');
+  const merged = {};
+
+  for (const source of sources) {
+    Object.assign(merged, source);
+  }
+
+  for (const key of PERSISTED_SUMMARY_NUMERIC_FIELDS) {
+    merged[key] = sources.reduce((max, source) => {
+      const numeric = Math.max(0, Number(source?.[key] || 0));
+      return Math.max(max, Number.isFinite(numeric) ? numeric : 0);
+    }, 0);
+  }
+
+  if (merged.uniqueEmojiAssetBytes <= 0 && merged.uniqueEmojiBytes > 0) {
+    merged.uniqueEmojiAssetBytes = merged.uniqueEmojiBytes;
+  }
+
+  return merged;
+}
+
+function normalizeArtifactStats(stats = {}) {
+  const source = stats && typeof stats === 'object' ? stats : {};
+  const normalized = {
+    ...source
+  };
+
+  for (const key of ARTIFACT_STATS_NUMERIC_FIELDS) {
+    const numeric = Math.max(0, Number(source?.[key] || 0));
+    normalized[key] = Number.isFinite(numeric) ? numeric : 0;
+  }
+
+  normalized.historyMessagesScanned = Math.max(
+    normalized.historyMessagesScanned,
+    normalized.totalMessages
+  );
+
+  if (normalized.uniqueEmojiAssetBytes <= 0 && normalized.uniqueEmojiBytes > 0) {
+    normalized.uniqueEmojiAssetBytes = normalized.uniqueEmojiBytes;
+  }
+
+  const derivedEstimatedBytes =
+    normalized.apiPayloadBytes +
+    normalized.attachmentBytes +
+    normalized.uniqueEmojiAssetBytes;
+  normalized.totalEstimatedBytes = Math.max(normalized.totalEstimatedBytes, derivedEstimatedBytes);
+
+  return normalized;
+}
+
+function buildPersistedRuntimeStats(baseStats = {}, persistedSummary = {}, artifactStats = {}) {
+  const seededStats = baseStats && typeof baseStats === 'object' ? baseStats : {};
+  const normalizedSummary = mergePersistedSummaryFields(persistedSummary);
+  const normalizedArtifactStats = normalizeArtifactStats(artifactStats);
+
+  return {
+    ...seededStats,
+    ...normalizedArtifactStats,
+    historyMessagesScanned: Math.max(
+      Number(seededStats?.historyMessagesScanned || 0),
+      Number(normalizedArtifactStats.historyMessagesScanned || 0),
+      Number(normalizedSummary.totalMessages || 0)
+    ),
+    liveMessagesApplied: Math.max(
+      Number(seededStats?.liveMessagesApplied || 0),
+      Number(normalizedArtifactStats.liveMessagesApplied || 0)
+    ),
+    totalEstimatedBytes: Math.max(
+      Number(seededStats?.totalEstimatedBytes || 0),
+      Number(normalizedSummary.totalEstimatedBytes || 0),
+      Number(normalizedArtifactStats.totalEstimatedBytes || 0)
+    ),
+    apiPayloadBytes: Math.max(
+      Number(seededStats?.apiPayloadBytes || 0),
+      Number(normalizedSummary.apiPayloadBytes || 0),
+      Number(normalizedArtifactStats.apiPayloadBytes || 0)
+    ),
+    attachmentCount: Math.max(Number(seededStats?.attachmentCount || 0), Number(normalizedSummary.attachmentCount || 0)),
+    attachmentBytes: Math.max(Number(seededStats?.attachmentBytes || 0), Number(normalizedSummary.attachmentBytes || 0)),
+    attachmentImageCount: Math.max(Number(seededStats?.attachmentImageCount || 0), Number(normalizedSummary.attachmentImageCount || 0)),
+    attachmentImageBytes: Math.max(Number(seededStats?.attachmentImageBytes || 0), Number(normalizedSummary.attachmentImageBytes || 0)),
+    attachmentVideoCount: Math.max(Number(seededStats?.attachmentVideoCount || 0), Number(normalizedSummary.attachmentVideoCount || 0)),
+    attachmentVideoBytes: Math.max(Number(seededStats?.attachmentVideoBytes || 0), Number(normalizedSummary.attachmentVideoBytes || 0)),
+    attachmentOtherCount: Math.max(Number(seededStats?.attachmentOtherCount || 0), Number(normalizedSummary.attachmentOtherCount || 0)),
+    attachmentOtherBytes: Math.max(Number(seededStats?.attachmentOtherBytes || 0), Number(normalizedSummary.attachmentOtherBytes || 0)),
+    gifCount: Math.max(Number(seededStats?.gifCount || 0), Number(normalizedSummary.gifCount || 0)),
+    gifBytes: Math.max(Number(seededStats?.gifBytes || 0), Number(normalizedSummary.gifBytes || 0)),
+    stickerCount: Math.max(Number(seededStats?.stickerCount || 0), Number(normalizedSummary.stickerCount || 0)),
+    stickerBytes: Math.max(Number(seededStats?.stickerBytes || 0), Number(normalizedSummary.stickerBytes || 0)),
+    emojiCount: Math.max(Number(seededStats?.emojiCount || 0), Number(normalizedSummary.emojiCount || 0)),
+    reactionEmojiCount: Math.max(Number(seededStats?.reactionEmojiCount || 0), Number(normalizedSummary.reactionEmojiCount || 0)),
+    uniqueEmojiCount: Math.max(Number(seededStats?.uniqueEmojiCount || 0), Number(normalizedSummary.uniqueEmojiCount || 0)),
+    uniqueEmojiAssetBytes: Math.max(
+      Number(seededStats?.uniqueEmojiAssetBytes || seededStats?.uniqueEmojiBytes || 0),
+      Number(normalizedSummary.uniqueEmojiAssetBytes || normalizedSummary.uniqueEmojiBytes || 0)
+    ),
+    totalMessages: Number(normalizedSummary.totalMessages || 0)
+  };
+}
+
+function buildPersistedRuntimeState(baseRuntime = {}, persistedSummary = {}, artifactStats = {}, updatedAt = null) {
+  const runtime = baseRuntime && typeof baseRuntime === 'object' ? baseRuntime : {};
+  const mergedSummary = mergePersistedSummaryFields(
+    runtime.reportSummary && typeof runtime.reportSummary === 'object' ? runtime.reportSummary : {},
+    persistedSummary
+  );
+
+  return {
+    ...runtime,
+    stats: buildPersistedRuntimeStats(runtime.stats, mergedSummary, artifactStats),
+    reportSummary: mergedSummary,
+    ...(updatedAt ? { updatedAt } : {})
+  };
+}
+
+function repairPersistedUpdaterOutput(output = {}, artifactStats = {}, updatedAt = null) {
+  const persistedOutput = output && typeof output === 'object' ? output : {};
+  const mergedSummary = mergePersistedSummaryFields(
+    persistedOutput.summary && typeof persistedOutput.summary === 'object' ? persistedOutput.summary : {},
+    persistedOutput.runtime?.reportSummary && typeof persistedOutput.runtime.reportSummary === 'object'
+      ? persistedOutput.runtime.reportSummary
+      : {}
+  );
+  const repairedSummary = buildPersistedSummaryInternal(
+    mergedSummary,
+    artifactStats,
+    normalizeAttachmentTotalsFromStats
+  );
+
+  return {
+    ...persistedOutput,
+    summary: repairedSummary,
+    runtime: buildPersistedRuntimeState(persistedOutput.runtime, repairedSummary, artifactStats, updatedAt)
+  };
+}
+
+function buildPersistedSummaryInternal(summary = {}, runningStats = {}, normalizeAttachmentTotals = normalizeAttachmentTotalsFromStats) {
+  const seededSummary = mergePersistedSummaryFields(summary);
+  const normalizedStats = normalizeArtifactStats(runningStats);
+  const normalizedTotals = normalizeAttachmentTotals(normalizedStats);
+  const attachmentCount = Math.max(
+    Number(seededSummary?.attachmentCount || 0),
+    Number(normalizedStats?.attachmentCount || 0),
+    Number(normalizedTotals.attachmentCount || 0)
+  );
+  const attachmentBytes = Math.max(
+    Number(seededSummary?.attachmentBytes || 0),
+    Number(normalizedStats?.attachmentBytes || 0),
+    Number(normalizedTotals.attachmentBytes || 0)
+  );
+  const uniqueEmojiAssetBytes = Math.max(
+    Number(seededSummary?.uniqueEmojiAssetBytes || seededSummary?.uniqueEmojiBytes || 0),
+    Number(normalizedStats?.uniqueEmojiAssetBytes || 0)
+  );
+  const apiPayloadBytes = Math.max(
+    Number(seededSummary?.apiPayloadBytes || 0),
+    Number(normalizedStats?.apiPayloadBytes || 0)
+  );
+  const referenceEstimatedBytes = apiPayloadBytes + attachmentBytes + uniqueEmojiAssetBytes;
+
+  return {
+    ...seededSummary,
+    totalMessages: Math.max(
+      Number(seededSummary?.totalMessages || 0),
+      Number(normalizedStats?.historyMessagesScanned || 0) + Number(normalizedStats?.liveMessagesApplied || 0)
+    ),
+    totalEstimatedBytes: Math.max(
+      Number(seededSummary?.totalEstimatedBytes || 0),
+      Number(normalizedStats?.totalEstimatedBytes || 0),
+      referenceEstimatedBytes
+    ),
+    attachmentCount,
+    attachmentBytes,
+    attachmentImageCount: Math.max(Number(seededSummary?.attachmentImageCount || 0), Number(normalizedStats?.attachmentImageCount || 0)),
+    attachmentImageBytes: Math.max(Number(seededSummary?.attachmentImageBytes || 0), Number(normalizedStats?.attachmentImageBytes || 0)),
+    attachmentVideoCount: Math.max(Number(seededSummary?.attachmentVideoCount || 0), Number(normalizedStats?.attachmentVideoCount || 0)),
+    attachmentVideoBytes: Math.max(Number(seededSummary?.attachmentVideoBytes || 0), Number(normalizedStats?.attachmentVideoBytes || 0)),
+    attachmentOtherCount: Math.max(Number(seededSummary?.attachmentOtherCount || 0), Number(normalizedStats?.attachmentOtherCount || 0)),
+    attachmentOtherBytes: Math.max(Number(seededSummary?.attachmentOtherBytes || 0), Number(normalizedStats?.attachmentOtherBytes || 0)),
+    gifCount: Math.max(Number(seededSummary?.gifCount || 0), Number(normalizedStats?.gifCount || 0)),
+    gifBytes: Math.max(Number(seededSummary?.gifBytes || 0), Number(normalizedStats?.gifBytes || 0)),
+    stickerCount: Math.max(Number(seededSummary?.stickerCount || 0), Number(normalizedStats?.stickerCount || 0)),
+    stickerBytes: Math.max(Number(seededSummary?.stickerBytes || 0), Number(normalizedStats?.stickerBytes || 0)),
+    emojiCount: Math.max(Number(seededSummary?.emojiCount || 0), Number(normalizedStats?.emojiCount || 0)),
+    reactionEmojiCount: Math.max(Number(seededSummary?.reactionEmojiCount || 0), Number(normalizedStats?.reactionEmojiCount || 0)),
+    uniqueEmojiCount: Math.max(Number(seededSummary?.uniqueEmojiCount || 0), Number(normalizedStats?.uniqueEmojiCount || 0)),
+    uniqueEmojiAssetBytes,
+    apiPayloadBytes
+  };
+}
+
 function createOutputService(context = {}) {
   const {
     fs,
     path,
     PermissionsBitField,
+    writeJsonAtomic,
     normalizeAttachmentTotals,
     getTopEmojis,
     getTopPostedLocations,
@@ -10,56 +255,7 @@ function createOutputService(context = {}) {
   } = context;
 
   const buildPersistedSummary = (summary = {}, runningStats = {}) => {
-    const normalizedTotals = normalizeAttachmentTotals(runningStats);
-    const attachmentCount = Math.max(
-      Number(summary?.attachmentCount || 0),
-      Number(runningStats?.attachmentCount || 0),
-      Number(normalizedTotals.attachmentCount || 0)
-    );
-    const attachmentBytes = Math.max(
-      Number(summary?.attachmentBytes || 0),
-      Number(runningStats?.attachmentBytes || 0),
-      Number(normalizedTotals.attachmentBytes || 0)
-    );
-    const uniqueEmojiAssetBytes = Math.max(
-      Number(summary?.uniqueEmojiAssetBytes || summary?.uniqueEmojiBytes || 0),
-      Number(runningStats?.uniqueEmojiAssetBytes || 0)
-    );
-    const apiPayloadBytes = Math.max(
-      Number(summary?.apiPayloadBytes || 0),
-      Number(runningStats?.apiPayloadBytes || 0)
-    );
-    const referenceEstimatedBytes = apiPayloadBytes + attachmentBytes + uniqueEmojiAssetBytes;
-
-    return {
-      ...summary,
-      totalMessages: Math.max(
-        Number(summary?.totalMessages || 0),
-        Number(runningStats?.historyMessagesScanned || 0) + Number(runningStats?.liveMessagesApplied || 0)
-      ),
-      totalEstimatedBytes: Math.max(
-        Number(summary?.totalEstimatedBytes || 0),
-        Number(runningStats?.totalEstimatedBytes || 0),
-        referenceEstimatedBytes
-      ),
-      attachmentCount,
-      attachmentBytes,
-      attachmentImageCount: Math.max(Number(summary?.attachmentImageCount || 0), Number(runningStats?.attachmentImageCount || 0)),
-      attachmentImageBytes: Math.max(Number(summary?.attachmentImageBytes || 0), Number(runningStats?.attachmentImageBytes || 0)),
-      attachmentVideoCount: Math.max(Number(summary?.attachmentVideoCount || 0), Number(runningStats?.attachmentVideoCount || 0)),
-      attachmentVideoBytes: Math.max(Number(summary?.attachmentVideoBytes || 0), Number(runningStats?.attachmentVideoBytes || 0)),
-      attachmentOtherCount: Math.max(Number(summary?.attachmentOtherCount || 0), Number(runningStats?.attachmentOtherCount || 0)),
-      attachmentOtherBytes: Math.max(Number(summary?.attachmentOtherBytes || 0), Number(runningStats?.attachmentOtherBytes || 0)),
-      gifCount: Math.max(Number(summary?.gifCount || 0), Number(runningStats?.gifCount || 0)),
-      gifBytes: Math.max(Number(summary?.gifBytes || 0), Number(runningStats?.gifBytes || 0)),
-      stickerCount: Math.max(Number(summary?.stickerCount || 0), Number(runningStats?.stickerCount || 0)),
-      stickerBytes: Math.max(Number(summary?.stickerBytes || 0), Number(runningStats?.stickerBytes || 0)),
-      emojiCount: Math.max(Number(summary?.emojiCount || 0), Number(runningStats?.emojiCount || 0)),
-      reactionEmojiCount: Math.max(Number(summary?.reactionEmojiCount || 0), Number(runningStats?.reactionEmojiCount || 0)),
-      uniqueEmojiCount: Math.max(Number(summary?.uniqueEmojiCount || 0), Number(runningStats?.uniqueEmojiCount || 0)),
-      uniqueEmojiAssetBytes,
-      apiPayloadBytes
-    };
+    return buildPersistedSummaryInternal(summary, runningStats, normalizeAttachmentTotals);
   };
 
   const buildOutputArtifacts = (params = {}) => {
@@ -209,6 +405,12 @@ function createOutputService(context = {}) {
 
     const updaterOutput = {
       ...persistedState,
+      runtime: buildPersistedRuntimeState(
+        persistedState.runtime,
+        output.summary,
+        output.metadata.artifactStats,
+        output.metadata.scannedFinishedAt
+      ),
       guild: output.guild,
       summary: output.summary,
       metadata: {
@@ -247,17 +449,27 @@ function createOutputService(context = {}) {
   };
 
   const writeUpdaterOutput = async (outputPath, updaterOutput) => {
-    const outputDir = path.dirname(outputPath);
-    await fs.mkdir(outputDir, { recursive: true });
-    await fs.writeFile(outputPath, JSON.stringify(updaterOutput, null, 2), 'utf8');
+    if (typeof writeJsonAtomic === 'function') {
+      await writeJsonAtomic(outputPath, updaterOutput);
+      return;
+    }
+    await Helper.writeJsonAtomic(outputPath, updaterOutput);
   };
 
   return {
+    buildPersistedSummary,
+    buildPersistedRuntimeState,
     buildOutputArtifacts,
+    repairPersistedUpdaterOutput,
     writeUpdaterOutput
   };
 }
 
 module.exports = {
-  createOutputService
+  createOutputService,
+  buildPersistedRuntimeState,
+  buildPersistedRuntimeStats,
+  repairPersistedUpdaterOutput,
+  mergePersistedSummaryFields
 };
+const { normalizeAttachmentTotals: normalizeAttachmentTotalsFromStats } = require('../Stats/StatsAggregationService');

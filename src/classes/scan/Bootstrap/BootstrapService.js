@@ -163,7 +163,7 @@ async function bootstrapGuildScan(params = {}) {
   if (me) {
     const permissionFilterResult = flow.filterReadableChannels(allChannels, me, {
       isMessageContainerChannel: flow.isMessageContainerChannel,
-      getMissingScanPermissions: files.FileService.getMissingScanPermissions
+      getMissingScanPermissions: files.getMissingScanPermissions
     });
     allChannels = permissionFilterResult.channels;
     const skippedDueToPermissions = permissionFilterResult.skippedDueToPermissions;

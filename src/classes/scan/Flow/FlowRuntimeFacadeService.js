@@ -2,12 +2,15 @@ function createFlowRuntimeFacadeService(context = {}) {
   const {
     fetchAllMessagesService,
     fetchMessagesAfterService,
+    fetchMessagesFromHeadUntilBoundaryService,
+    fetchMessageIfExistsService,
     upsertThreadReportService,
     collectThreadsByParentService,
     requiresFullHistoryBackfillService,
     scanThreadService,
     recordFirstBoundaryCandidateService,
     recordRunBoundaryNewestCandidateService,
+    recordLastScannedCandidateService,
     scanChannelService,
     executeWithRateLimitRetry,
     estimateMessageSize,
@@ -21,7 +24,9 @@ function createFlowRuntimeFacadeService(context = {}) {
     snowflakeToTimestampMs,
     sortSnowflakesAscending,
     sortLocationsByResumeOldestFirst,
-    isMessageContainerChannel
+    isMessageContainerChannel,
+    readLocationSnapshot,
+    extractLatestCheckpointFromLocationSnapshot
   } = context;
 
   const fetchAllMessages = async (messageManager, requestPacer, options = {}) =>
@@ -32,6 +37,18 @@ function createFlowRuntimeFacadeService(context = {}) {
 
   const fetchMessagesAfter = async (messageManager, afterId, requestPacer, options = {}) =>
     fetchMessagesAfterService(messageManager, afterId, requestPacer, executeWithRateLimitRetry, {
+      ...options,
+      estimateMessageSize
+    });
+
+  const fetchMessagesFromHeadUntilBoundary = async (messageManager, boundaryIds, requestPacer, options = {}) =>
+    fetchMessagesFromHeadUntilBoundaryService(messageManager, boundaryIds, requestPacer, executeWithRateLimitRetry, {
+      ...options,
+      estimateMessageSize
+    });
+
+  const fetchMessageIfExists = async (messageManager, messageId, requestPacer, options = {}) =>
+    fetchMessageIfExistsService(messageManager, messageId, requestPacer, executeWithRateLimitRetry, {
       ...options,
       estimateMessageSize
     });
@@ -67,11 +84,55 @@ function createFlowRuntimeFacadeService(context = {}) {
   const recordRunBoundaryNewestCandidate = (boundary = [], message = null, limit = 10) =>
     recordRunBoundaryNewestCandidateService(boundary, message, limit, snowflakeToTimestampMs);
 
+  const recordLastScannedCandidate = (boundary = [], message = null, limit = 10) =>
+    recordLastScannedCandidateService(boundary, message, limit);
+
   const loadFirstBoundaryForLocation = async (store, checkpoint = {}, location = {}) => {
-    void location;
-    return Array.isArray(checkpoint?.first10MessageIds)
-      ? checkpoint.first10MessageIds.map((id) => ({ id: String(id), createdTimestamp: null }))
+    const checkpointBoundary = Array.isArray(checkpoint?.first10MessageIds)
+      ? checkpoint.first10MessageIds.map((id) => String(id || '').trim()).filter(Boolean)
       : [];
+    if (checkpointBoundary.length > 0) {
+      return checkpointBoundary.map((id) => ({ id, createdTimestamp: null }));
+    }
+
+    const messagesRootPath = String(store?.messagesRootPath || '').trim();
+    if (!messagesRootPath || typeof readLocationSnapshot !== 'function') {
+      return [];
+    }
+
+    try {
+      const snapshot = await readLocationSnapshot(messagesRootPath, location);
+      const snapshotBoundary = Array.isArray(snapshot?.first10MessageIds)
+        ? snapshot.first10MessageIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      return snapshotBoundary.map((id) => ({ id, createdTimestamp: null }));
+    } catch {
+      return [];
+    }
+  };
+
+  const recoverCheckpointForLocation = async (store, checkpoint = {}, location = {}) => {
+    const baseCheckpoint = checkpoint && typeof checkpoint === 'object' ? checkpoint : {};
+    const messagesRootPath = String(store?.messagesRootPath || '').trim();
+    if (
+      !messagesRootPath ||
+      typeof readLocationSnapshot !== 'function' ||
+      typeof extractLatestCheckpointFromLocationSnapshot !== 'function' ||
+      typeof context.mergeCheckpointWithSnapshotFallback !== 'function'
+    ) {
+      return baseCheckpoint;
+    }
+
+    try {
+      const snapshot = await readLocationSnapshot(messagesRootPath, location);
+      const snapshotCheckpoint = extractLatestCheckpointFromLocationSnapshot(snapshot || {});
+      if (!snapshotCheckpoint || typeof snapshotCheckpoint !== 'object') {
+        return baseCheckpoint;
+      }
+      return context.mergeCheckpointWithSnapshotFallback(baseCheckpoint, snapshotCheckpoint);
+    } catch {
+      return baseCheckpoint;
+    }
   };
 
   const persistFirstBoundaryForLocation = async (store, location = {}, boundary = []) => {
@@ -105,6 +166,7 @@ function createFlowRuntimeFacadeService(context = {}) {
 
   const scanThread = async (thread, requestPacer, options = {}) =>
     scanThreadService(thread, requestPacer, options, {
+      recoverCheckpointForLocation,
       requiresFullHistoryBackfill,
       tryJoinThread,
       loadFirstBoundaryForLocation,
@@ -113,16 +175,19 @@ function createFlowRuntimeFacadeService(context = {}) {
       fetchAllMessages,
       snowflakeToBigInt,
       recordFirstBoundaryCandidate,
+      recordLastScannedCandidate,
       queueReadStateRecord
     });
 
   const scanChannel = async (channel, threadMap, requestPacer, options = {}) =>
     scanChannelService(channel, threadMap, requestPacer, options, {
+      recoverCheckpointForLocation,
       requiresFullHistoryBackfill,
       isMessageContainerChannel,
       loadFirstBoundaryForLocation,
       fetchAllMessages,
       recordFirstBoundaryCandidate,
+      recordLastScannedCandidate,
       estimateMessageSize,
       snowflakeToBigInt,
       queueReadStateRecord,
@@ -137,6 +202,8 @@ function createFlowRuntimeFacadeService(context = {}) {
   return {
     fetchAllMessages,
     fetchMessagesAfter,
+    fetchMessagesFromHeadUntilBoundary,
+    fetchMessageIfExists,
     upsertThreadReport,
     collectThreadsByParent,
     tryJoinThread,
@@ -144,7 +211,9 @@ function createFlowRuntimeFacadeService(context = {}) {
     scanThread,
     recordFirstBoundaryCandidate,
     recordRunBoundaryNewestCandidate,
+    recordLastScannedCandidate,
     loadFirstBoundaryForLocation,
+    recoverCheckpointForLocation,
     persistFirstBoundaryForLocation,
     persistFirstBoundaryTempForLocation,
     scanChannel

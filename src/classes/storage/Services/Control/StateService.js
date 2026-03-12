@@ -62,6 +62,35 @@ function sortMessageIdsDesc(ids = []) {
   });
 }
 
+function collectChannelUpdateBoundaryIds(record = {}) {
+  const output = [];
+  const seen = new Set();
+
+  const add = (value) => {
+    const normalized = String(value || '').trim();
+    if (!normalized || seen.has(normalized)) {
+      return;
+    }
+    seen.add(normalized);
+    output.push(normalized);
+  };
+
+  for (const id of Array.isArray(record?.lastMessageIds) ? record.lastMessageIds : []) {
+    add(id);
+  }
+  for (const id of Array.isArray(record?.newestMessageIds) ? record.newestMessageIds : []) {
+    add(id);
+  }
+  add(record?.lastMessageId);
+
+  return output;
+}
+
+function hasMeaningfulChannelUpdateRecord(record = null) {
+  return Math.max(0, Number(record?.totalNewMessages || 0)) > 0 ||
+    collectChannelUpdateBoundaryIds(record).length > 0;
+}
+
 function normalizeChannelUpdateRecord(record) {
   if (!record) {
     return null;
@@ -73,17 +102,15 @@ function normalizeChannelUpdateRecord(record) {
   }
 
   const parentId = String(record.parentId || '').trim() || null;
-  const legacyLastMessageId = String(record.lastMessageId || record.id || '').trim() || null;
-  const lastMessageIds = [
-    ...(Array.isArray(record.lastMessageIds)
-      ? record.lastMessageIds.map((id) => String(id || '').trim()).filter(Boolean)
-      : []),
-    ...(Array.isArray(record.newestMessageIds)
-      ? record.newestMessageIds.map((id) => String(id || '').trim()).filter(Boolean)
-      : []),
-    ...(legacyLastMessageId ? [legacyLastMessageId] : [])
-  ];
-  const totalNewMessages = Math.max(0, Number(record.totalNewMessages || record.messageCount || 1));
+  const lastMessageIds = collectChannelUpdateBoundaryIds({
+    ...record,
+    lastMessageId: record.lastMessageId || record.id || null
+  });
+  const totalMessageSource =
+    record?.totalNewMessages ??
+    record?.messageCount ??
+    1;
+  const totalNewMessages = Math.max(0, Number(totalMessageSource));
 
   return {
     channelId,
@@ -123,6 +150,22 @@ function mergeChannelUpdateRecords(records = []) {
   }
 
   return [...merged.values()];
+}
+
+function normalizeChannelUpdateRecords(records = []) {
+  return mergeChannelUpdateRecords(Array.isArray(records) ? records : []);
+}
+
+function indexChannelUpdateRecords(records = []) {
+  const byLocation = new Map();
+  for (const record of normalizeChannelUpdateRecords(records)) {
+    const locationId = String(record?.channelId || '').trim();
+    if (!locationId) {
+      continue;
+    }
+    byLocation.set(locationId, record);
+  }
+  return byLocation;
 }
 
 function normalizeSettings(parsed = {}) {
@@ -191,9 +234,13 @@ module.exports = {
   defaultChannelUpdatesState,
   normalizeTopAmountValue,
   normalizeTopAmounts,
+  collectChannelUpdateBoundaryIds,
+  hasMeaningfulChannelUpdateRecord,
   normalizeChannelUpdateRecord,
   sortMessageIdsDesc,
   mergeChannelUpdateRecords,
+  normalizeChannelUpdateRecords,
+  indexChannelUpdateRecords,
   normalizeSettings,
   normalizeChannelUpdates,
   buildLiveBacklogCounts

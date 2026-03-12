@@ -1,5 +1,6 @@
 const fs = require('fs/promises');
 const path = require('path');
+const { Helper } = require('../../../../util/Helper');
 
 async function listMessageShardFiles(messagesRootPath) {
   const files = [];
@@ -55,17 +56,10 @@ async function readRecentStoredMessageRecordsFromShards(messagesRootPath, maxRec
       break;
     }
 
-    let raw = '';
-    try {
-      raw = await fs.readFile(item.filePath, 'utf8');
-    } catch {
-      continue;
-    }
-
-    const lines = raw.split('\n').filter(Boolean);
+    const lines = await Helper.readJsonLinesIfExists(item.filePath);
     for (let index = lines.length - 1; index >= 0 && output.length < targetMax; index -= 1) {
       try {
-        const parsed = JSON.parse(lines[index]);
+        const parsed = lines[index];
         if (parsed?.recordType === 'message-delete' && parsed?.id) {
           tombstonedIds.add(String(parsed.id));
           continue;

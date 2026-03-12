@@ -15,7 +15,9 @@ class ConsoleProgressLogger {
 
     this.lastProgressAt = 0;
     this.lastTotalMessages = 0;
-    this.activeScanLocation = 'n/a';
+    this.activeScanLocationLabel = 'n/a';
+    this.lastLoggedLocationLabel = null;
+    this.lastPhaseLabel = null;
     this.outputFolderSizeBytes = 0;
     this.outputFolderSizeKnown = false;
     this.outputFolderSizeLastRefreshAt = 0;
@@ -23,10 +25,11 @@ class ConsoleProgressLogger {
   }
 
   setActiveLocation(kind, location) {
-    const label = location
-      ? `${location.name || `${kind}-${location.id}`} (${location.id})`
-      : 'n/a';
-    this.activeScanLocation = `${kind}:${label}`;
+    const normalizedKind = String(kind || 'location').trim() || 'location';
+    const rawName = String(location?.name || '').trim();
+    const rawId = String(location?.id || '').trim();
+    const displayName = rawName || rawId || `${normalizedKind}-unknown`;
+    this.activeScanLocationLabel = `${normalizedKind}: ${displayName}`;
   }
 
   getIntervalMs(currentRps) {
@@ -65,18 +68,53 @@ class ConsoleProgressLogger {
     const combinedRequestsPerSecond = combinedRequestsPerMinute / 60;
     const outputFolderLabel = this.outputFolderSizeKnown ? this.formatBytes(this.outputFolderSizeBytes) : 'calculating...';
     const scanTargetRps = Number(currentRps || 0);
+    const phaseLabel = String(params.phase || 'Running').trim() || 'Running';
+    const channelsTotalLabel = channelsTotal > 0 ? this.formatGroupedNumber(channelsTotal) : '?';
+    const activeLocationLabel = this.#trimLabel(this.activeScanLocationLabel, 78);
+    const phaseChanged = phaseLabel !== this.lastPhaseLabel;
+    const locationChanged = activeLocationLabel !== this.lastLoggedLocationLabel;
+    const lines = [];
 
-    const line =
-      `[scan] ${String(params.phase || 'Running')} | channels ${channelsDone}/${channelsTotal} | ` +
-      `current ${this.activeScanLocation} | messages ${totalMessages} (+${deltaMessages}) | ` +
-      `liveQueue ${liveQueueSize} | apiLoad ${pressureLevel} (${pressurePct.toFixed(1)}%) | ` +
-      `apiCalls ${this.formatLocalizedDecimal(combinedRequestsPerSecond, 1)}/s ` +
-      `(${this.formatGroupedNumber(combinedRequestsPerMinute)}/min), target ${this.formatLocalizedDecimal(scanTargetRps, 0)}/s | ` +
-      `logInterval ${(currentIntervalMs / 1000).toFixed(1)}s | outputDir ${outputFolderLabel}`;
+    if (phaseChanged) {
+      lines.push('------------------------------------------------------------');
+      lines.push(`phase ${phaseLabel}`);
+    } else {
+      lines.push('------------------------------');
+      lines.push(phaseLabel);
+    }
 
-    this.logger.info(line);
+    lines.push(
+      `progress ch ${this.formatGroupedNumber(channelsDone)}/${channelsTotalLabel} | ` +
+      `msgs ${this.formatGroupedNumber(totalMessages)} (+${this.formatGroupedNumber(deltaMessages)}) | ` +
+      `live ${this.formatGroupedNumber(liveQueueSize)}`
+    );
+    lines.push(
+      `api ${pressureLevel} ${this.formatLocalizedDecimal(pressurePct, 1)}% | ` +
+      `${this.formatLocalizedDecimal(combinedRequestsPerSecond, 1)}/s | ` +
+      `target ${this.formatLocalizedDecimal(scanTargetRps, 0)}/s`
+    );
+
+    if (phaseChanged || locationChanged || params.force) {
+      lines.push(`active ${activeLocationLabel}`);
+    }
+
+    if (phaseChanged || params.force) {
+      lines.push(`output ${outputFolderLabel}`);
+    }
+
+    this.logger.info(lines.join('\n'));
     this.lastProgressAt = now;
     this.lastTotalMessages = totalMessages;
+    this.lastPhaseLabel = phaseLabel;
+    this.lastLoggedLocationLabel = activeLocationLabel;
+  }
+
+  #trimLabel(value, maxLength = 78) {
+    const text = String(value || '').trim() || 'n/a';
+    if (text.length <= maxLength) {
+      return text;
+    }
+    return `${text.slice(0, Math.max(1, maxLength - 1))}…`;
   }
 
   #refreshOutputDirSize(now, intervalMs, force) {

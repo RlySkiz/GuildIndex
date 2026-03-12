@@ -1,6 +1,6 @@
-const { defineCommand } = require('./define-command');
+const { command } = require('./_command');
 
-module.exports = defineCommand({
+module.exports = command({
   path: ['run'],
   slash: {
     name: 'run',

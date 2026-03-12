@@ -1,15 +1,23 @@
-const fs = require('fs/promises');
-const path = require('path');
 const { Helper } = require('../../../../util/Helper');
 
-async function loadPrimaryState(statePath) {
-  try {
-    const raw = await fs.readFile(statePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      return parsed;
+async function readFirstMatchingJson(candidates = [], match = null, select = null) {
+  for (const filePath of candidates) {
+    const parsed = await Helper.readJsonIfExists(filePath);
+    if (!parsed || typeof parsed !== 'object') {
+      continue;
     }
-  } catch {
+    if (typeof match === 'function' && !match(parsed, filePath)) {
+      continue;
+    }
+    return typeof select === 'function' ? select(parsed, filePath) : parsed;
+  }
+  return null;
+}
+
+async function loadPrimaryState(statePath) {
+  const parsed = await Helper.readJsonIfExists(statePath);
+  if (parsed && typeof parsed === 'object') {
+    return parsed;
   }
   throw new Error('state-not-found');
 }
@@ -20,18 +28,20 @@ async function loadCheckpointsState(primaryParsed = {}, checkpointsPath, statePa
     : {};
 
   const candidates = [checkpointsPath, statePath].filter(Boolean);
-  for (const filePath of candidates) {
-    try {
-      const raw = await fs.readFile(filePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && parsed.checkpoints && typeof parsed.checkpoints === 'object') {
-        return parsed.checkpoints;
-      }
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && filePath === checkpointsPath) {
-        return parsed;
-      }
-    } catch {
-    }
+  const resolved = await readFirstMatchingJson(
+    candidates,
+    (parsed, filePath) => (
+      (parsed.checkpoints && typeof parsed.checkpoints === 'object') ||
+      (filePath === checkpointsPath && !Array.isArray(parsed))
+    ),
+    (parsed, filePath) => (
+      parsed.checkpoints && typeof parsed.checkpoints === 'object'
+        ? parsed.checkpoints
+        : (filePath === checkpointsPath ? parsed : null)
+    )
+  );
+  if (resolved && typeof resolved === 'object') {
+    return resolved;
   }
 
   return primary?.checkpoints && typeof primary.checkpoints === 'object'
@@ -48,19 +58,20 @@ async function loadEmojiSyncState(primaryParsed = {}, emojiSyncPath, statePath) 
     ? normalizedEmojiPath.replace(/emoji\\.json$/i, 'emoji_sync.json')
     : null;
   const candidates = [normalizedEmojiPath, legacyEmojiPath, statePath].filter(Boolean);
-
-  for (const filePath of candidates) {
-    try {
-      const raw = await fs.readFile(filePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && parsed.queuedDeleteOrder && Array.isArray(parsed.queuedDeleteOrder)) {
-        return parsed;
-      }
-      if (parsed && typeof parsed === 'object' && parsed.emojiSync && typeof parsed.emojiSync === 'object') {
-        return parsed.emojiSync;
-      }
-    } catch {
-    }
+  const resolved = await readFirstMatchingJson(
+    candidates,
+    (parsed) => (
+      (parsed.queuedDeleteOrder && Array.isArray(parsed.queuedDeleteOrder)) ||
+      (parsed.emojiSync && typeof parsed.emojiSync === 'object')
+    ),
+    (parsed) => (
+      parsed.queuedDeleteOrder && Array.isArray(parsed.queuedDeleteOrder)
+        ? parsed
+        : (parsed.emojiSync || null)
+    )
+  );
+  if (resolved && typeof resolved === 'object') {
+    return resolved;
   }
 
   return primary?.emojiSync || {};
@@ -109,51 +120,11 @@ async function savePrimaryState(statePath, state = {}) {
   await Helper.writeJsonAtomic(statePath, baseState);
 }
 
-async function maybeCreateSnapshot(options = {}) {
-  const {
-    enableSnapshots,
-    snapshotDir,
-    state,
-    lastSnapshotAt = 0,
-    snapshotIntervalMs,
-    maxSnapshots,
-    force = false
-  } = options;
-
-  if (!enableSnapshots) {
-    return lastSnapshotAt;
-  }
-
-  const now = Date.now();
-  if (!force && now - lastSnapshotAt < snapshotIntervalMs) {
-    return lastSnapshotAt;
-  }
-
-  await fs.mkdir(snapshotDir, { recursive: true });
-  const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
-  const filePath = path.join(snapshotDir, `scan-state-${stamp}.json`);
-  await fs.writeFile(filePath, JSON.stringify(state, null, 2), 'utf8');
-
-  try {
-    const entries = (await fs.readdir(snapshotDir))
-      .filter((name) => name.endsWith('.json'))
-      .sort((a, b) => b.localeCompare(a));
-    const stale = entries.slice(Math.max(1, Number(maxSnapshots || 1)));
-    for (const name of stale) {
-      await fs.unlink(path.join(snapshotDir, name));
-    }
-  } catch {
-  }
-
-  return now;
-}
-
 module.exports = {
   loadPrimaryState,
   loadCheckpointsState,
   loadEmojiSyncState,
   saveCheckpointsState,
   saveEmojiSyncState,
-  savePrimaryState,
-  maybeCreateSnapshot
+  savePrimaryState
 };

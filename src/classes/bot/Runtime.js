@@ -1,11 +1,14 @@
-const { createService } = require('./Runtime/Service');
+const { createBootstrapRuntime } = require('./Runtime/BootstrapService');
 
 class Runtime {
-  createService(context = {}) {
-    return createService(context);
+  constructor() {
+    this.createBootstrapRuntime = createBootstrapRuntime;
   }
 }
 
+const runtime = new Runtime();
+
 module.exports = {
-  Runtime
+  Runtime,
+  ...runtime
 };

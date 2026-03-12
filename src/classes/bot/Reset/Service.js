@@ -145,12 +145,7 @@ function createService(context = {}) {
           }
 
           const text = await response.text();
-          let parsed = null;
-          try {
-            parsed = text ? JSON.parse(text) : null;
-          } catch {
-            parsed = null;
-          }
+          const parsed = text ? Helper.parseJsonIfPossible(text, null) : null;
 
           if (response.ok) {
             return { status: response.status, body: parsed, headers: response.headers };
@@ -403,12 +398,11 @@ function createService(context = {}) {
     const targets = [
       config.statePath,
       config.checkpointsPath,
-      config.snapshotPath,
-      config.emojiSyncPath,
-      String(config.emojiSyncPath || '').replace(/emoji\.json$/i, 'emoji_sync.json'),
+      config.channelUpdatesPath,
       config.messagesRootPath,
       config.outputPath,
-      path.join(path.dirname(config.outputPath), 'top')
+      path.join(path.dirname(config.outputPath), 'top'),
+      path.join(path.dirname(config.outputPath), '.emoji-rebuild-once')
     ].filter(Boolean);
     const uniqueTargets = [...new Set(targets)];
 
@@ -438,15 +432,17 @@ function createService(context = {}) {
     }
 
     await writeStrictResetBaselineArtifacts(config.statePath, config.checkpointsPath);
-    await writeEmojiSyncState(config.emojiSyncPath, preservedEmojiSync);
-    const verifyEmojiSync = await readPersistedEmojiSyncState(config.statePath, config.emojiSyncPath);
-    const before = emojiSyncFootprint(preservedEmojiSync);
-    const after = emojiSyncFootprint(verifyEmojiSync);
-    const shouldHavePreserved = before.queuedDeletes > 0 || before.deferredCreates > 0 || before.mappings > 0;
-    const preservationFailed = shouldHavePreserved && (after.queuedDeletes <= 0 && after.deferredCreates <= 0 && after.mappings <= 0);
-    if (preservationFailed) {
-      await writeStrictResetBaselineArtifacts(config.statePath, config.checkpointsPath);
+    if (includeEmojiStorage) {
       await writeEmojiSyncState(config.emojiSyncPath, preservedEmojiSync);
+      const verifyEmojiSync = await readPersistedEmojiSyncState(config.statePath, config.emojiSyncPath);
+      const before = emojiSyncFootprint(preservedEmojiSync);
+      const after = emojiSyncFootprint(verifyEmojiSync);
+      const shouldHavePreserved = before.queuedDeletes > 0 || before.deferredCreates > 0 || before.mappings > 0;
+      const preservationFailed = shouldHavePreserved && (after.queuedDeletes <= 0 && after.deferredCreates <= 0 && after.mappings <= 0);
+      if (preservationFailed) {
+        await writeStrictResetBaselineArtifacts(config.statePath, config.checkpointsPath);
+        await writeEmojiSyncState(config.emojiSyncPath, preservedEmojiSync);
+      }
     }
 
     return result;

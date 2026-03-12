@@ -6,6 +6,9 @@ class Common {
   }
 }
 
+const common = new Common();
+
 module.exports = {
-  Common
+  Common,
+  ...common
 };

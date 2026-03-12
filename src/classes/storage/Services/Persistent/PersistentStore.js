@@ -11,8 +11,7 @@ const {
   loadEmojiSyncState,
   saveCheckpointsState,
   saveEmojiSyncState,
-  savePrimaryState,
-  maybeCreateSnapshot
+  savePrimaryState
 } = require('./FileService');
 const {
   createDefaultState,
@@ -31,6 +30,12 @@ const {
   buildUpsertCheckpointResult,
   buildRemoveCheckpointResult
 } = require('../Checkpoint/MutationService');
+const {
+  persistLocationCheckpointSnapshots,
+  shouldPersistLocationSnapshotCheckpoint,
+  collectLatestCheckpointSnapshots,
+  mergeCheckpointWithSnapshotFallback
+} = require('../Message/SnapshotService');
 
 const logger = new DebugLogger({ scope: 'scan/state' });
 
@@ -45,12 +50,14 @@ class PersistentScanStore {
     this.snapshotIntervalMs = Math.max(60_000, Number(options.snapshotIntervalMs || (30 * 60 * 1000)));
     this.maxSnapshots = Math.max(1, Number(options.maxSnapshots || 48));
     this.enableSnapshots = options.enableSnapshots !== false;
-    this.snapshotDir = String(options.snapshotDir || '').trim() || `${this.statePath}.snapshots`;
     this.lastSnapshotAt = 0;
+    this.pendingLocationSnapshotIds = new Set();
     this.state = createDefaultState();
     this.messageBuffer = [];
     this.pendingFlush = null;
+    this.pendingFlushAgain = false;
     this.pendingStateSave = null;
+    this.pendingStateSaveAgain = false;
   }
 
   static async create(options = {}) {
@@ -65,8 +72,7 @@ class PersistentScanStore {
       checkpointsPath: this.checkpointsPath,
       emojiSyncPath: this.emojiSyncPath,
       messagesRootPath: this.messagesRootPath,
-      enableSnapshots: this.enableSnapshots,
-      snapshotDir: this.snapshotDir
+      enableSnapshots: this.enableSnapshots
     });
 
     try {
@@ -77,7 +83,7 @@ class PersistentScanStore {
     } catch {
       const restoredState = await tryRestoreFromLatestSnapshot({
         enableSnapshots: this.enableSnapshots,
-        snapshotDir: this.snapshotDir
+        messagesRootPath: this.messagesRootPath
       });
       if (!restoredState) {
         this.state = createDefaultState();
@@ -86,6 +92,37 @@ class PersistentScanStore {
         this.state = restoredState;
         await this.saveState();
       }
+    }
+
+    await this.mergeCheckpointFallbacksFromSnapshots();
+  }
+
+  async mergeCheckpointFallbacksFromSnapshots() {
+    if (!this.enableSnapshots || !this.messagesRootPath) {
+      return;
+    }
+
+    try {
+      const snapshotState = await collectLatestCheckpointSnapshots(this.messagesRootPath);
+      const latestSnapshotCheckpoints =
+        snapshotState?.checkpoints && typeof snapshotState.checkpoints === 'object'
+          ? snapshotState.checkpoints
+          : {};
+      let changed = false;
+
+      for (const [id, snapshotCheckpoint] of Object.entries(latestSnapshotCheckpoints)) {
+        const current = this.state?.checkpoints?.[id] || null;
+        const merged = mergeCheckpointWithSnapshotFallback(current || {}, snapshotCheckpoint || {});
+        if (JSON.stringify(current || {}) !== JSON.stringify(merged || {})) {
+          this.state.checkpoints[id] = merged;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        this.recomputeDerivedCountersFromCheckpoints();
+      }
+    } catch {
     }
   }
 
@@ -167,6 +204,9 @@ class PersistentScanStore {
 
     this.state.checkpoints[id] = result.checkpoint;
     this.state.counters = result.counters;
+    if (this.enableSnapshots && this.messagesRootPath && shouldPersistLocationSnapshotCheckpoint(current, result.checkpoint)) {
+      this.pendingLocationSnapshotIds.add(String(id));
+    }
 
     this.touchRunUpdatedAt();
     return result.checkpoint;
@@ -267,24 +307,34 @@ class PersistentScanStore {
     }
 
     this.messageBuffer.push(record);
-    if (this.messageBuffer.length >= this.flushEvery && !this.pendingFlush) {
-      this.pendingFlush = this.flushMessages().finally(() => {
-        this.pendingFlush = null;
-      });
+    if (this.pendingFlush) {
+      this.pendingFlushAgain = true;
+      return;
+    }
+
+    if (this.messageBuffer.length >= this.flushEvery) {
+      void this.flushMessages();
     }
   }
 
-  async flushMessages() {
-    if (this.pendingFlush) {
-      return this.pendingFlush;
-    }
-
+  async flushMessagesChunk() {
     if (!this.messageBuffer.length) {
       return;
     }
 
     const chunk = this.messageBuffer;
     this.messageBuffer = [];
+
+    if (!this.messagesRootPath) {
+      return;
+    }
+
+    try {
+      await appendRecordsToShards(this.messagesRootPath, chunk);
+    } catch (error) {
+      this.messageBuffer = [...chunk, ...this.messageBuffer];
+      throw error;
+    }
 
     let addedMessages = 0;
     for (const record of chunk) {
@@ -308,12 +358,27 @@ class PersistentScanStore {
       };
       this.touchRunUpdatedAt();
     }
+  }
 
-    if (!this.messagesRootPath) {
-      return;
+  async flushMessages() {
+    if (this.pendingFlush) {
+      if (this.messageBuffer.length > 0) {
+        this.pendingFlushAgain = true;
+      }
+      return this.pendingFlush;
     }
 
-    await appendRecordsToShards(this.messagesRootPath, chunk);
+    this.pendingFlush = (async () => {
+      do {
+        this.pendingFlushAgain = false;
+        await this.flushMessagesChunk();
+      } while (this.pendingFlushAgain || this.messageBuffer.length > 0);
+    })().finally(() => {
+      this.pendingFlush = null;
+      this.pendingFlushAgain = false;
+    });
+
+    return this.pendingFlush;
   }
 
   async saveState() {
@@ -332,39 +397,66 @@ class PersistentScanStore {
     } catch (error) {
       logger.warn(`Failed to persist emoji-sync sidecar: ${error.message}`);
     }
-    this.lastSnapshotAt = await maybeCreateSnapshot({
-      enableSnapshots: this.enableSnapshots,
-      snapshotDir: this.snapshotDir,
-      state: this.state,
-      lastSnapshotAt: this.lastSnapshotAt,
-      snapshotIntervalMs: this.snapshotIntervalMs,
-      maxSnapshots: this.maxSnapshots
-    });
+    if (this.enableSnapshots && this.messagesRootPath) {
+      const now = Date.now();
+      const snapshotStamp = new Date(now).toISOString();
+      const shouldRunFullSnapshotSweep = now - this.lastSnapshotAt >= this.snapshotIntervalMs;
+
+      if (shouldRunFullSnapshotSweep) {
+        await persistLocationCheckpointSnapshots(this.messagesRootPath, this.state.checkpoints || {}, this.state, {
+          snapshotStamp,
+          maxSnapshots: this.maxSnapshots
+        });
+        this.lastSnapshotAt = now;
+        this.pendingLocationSnapshotIds.clear();
+      } else if (this.pendingLocationSnapshotIds.size > 0) {
+        const selectedCheckpoints = {};
+        for (const locationId of this.pendingLocationSnapshotIds) {
+          const checkpoint = this.state.checkpoints?.[locationId];
+          if (checkpoint) {
+            selectedCheckpoints[locationId] = checkpoint;
+          }
+        }
+        if (Object.keys(selectedCheckpoints).length > 0) {
+          await persistLocationCheckpointSnapshots(this.messagesRootPath, selectedCheckpoints, this.state, {
+            snapshotStamp,
+            maxSnapshots: this.maxSnapshots
+          });
+        }
+        this.pendingLocationSnapshotIds.clear();
+      }
+    }
   }
 
   async saveStateQueued() {
     if (!this.pendingStateSave) {
-      this.pendingStateSave = this.saveState().finally(() => {
+      this.pendingStateSave = (async () => {
+        do {
+          this.pendingStateSaveAgain = false;
+          await this.saveState();
+        } while (this.pendingStateSaveAgain);
+      })().finally(() => {
         this.pendingStateSave = null;
       });
       return this.pendingStateSave;
     }
 
+    this.pendingStateSaveAgain = true;
     return this.pendingStateSave;
   }
 
   async close(options = {}) {
     const skipStateSave = Boolean(options.skipStateSave);
     await this.flushMessages();
-    this.lastSnapshotAt = await maybeCreateSnapshot({
-      enableSnapshots: this.enableSnapshots,
-      snapshotDir: this.snapshotDir,
-      state: this.state,
-      lastSnapshotAt: this.lastSnapshotAt,
-      snapshotIntervalMs: this.snapshotIntervalMs,
-      maxSnapshots: this.maxSnapshots,
-      force: true
-    });
+    if (this.enableSnapshots && this.messagesRootPath) {
+      const now = Date.now();
+      await persistLocationCheckpointSnapshots(this.messagesRootPath, this.state.checkpoints || {}, this.state, {
+        snapshotStamp: new Date(now).toISOString(),
+        maxSnapshots: this.maxSnapshots
+      });
+      this.lastSnapshotAt = now;
+      this.pendingLocationSnapshotIds.clear();
+    }
     if (!skipStateSave) {
       await this.saveStateQueued();
     } else {

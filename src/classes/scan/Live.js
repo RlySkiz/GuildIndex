@@ -5,16 +5,7 @@ const liveCatchup = require('./Live/LiveCatchupPhaseService');
 
 class Live {
   constructor() {
-    Object.assign(this, liveHandlers, liveProjection, liveCatchup);
-    this.LiveCaptureService = LiveCaptureService;
-  }
-
-  createLiveService() {
-    return {
-      LiveCaptureService: this.LiveCaptureService,
-      createLiveEventHandlers: this.createLiveEventHandlers,
-      createLiveReportProjectionService: this.createLiveReportProjectionService
-    };
+    Object.assign(this, liveHandlers, LiveCaptureService, liveProjection, liveCatchup);
   }
 }
 

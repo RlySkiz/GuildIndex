@@ -1,11 +1,14 @@
 const { createLifecycleService } = require('./Process/LifecycleService');
 
 class Process {
-  createService(context = {}) {
-    return createLifecycleService(context);
+  constructor() {
+    this.createService = createLifecycleService;
   }
 }
 
+const processRuntime = new Process();
+
 module.exports = {
-  Process
+  Process,
+  ...processRuntime
 };

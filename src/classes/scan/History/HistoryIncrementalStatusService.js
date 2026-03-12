@@ -17,6 +17,7 @@ function createHistoryIncrementalStatusService(context = {}) {
     requestPacer,
     readRateLimitPressure,
     readThreadEstimate,
+    readThreadProgress,
     getStatusTopEmojiEntriesForStatusUpdate,
     getStatusTopLocationEntries,
     getStatusTopReactedEntries,
@@ -62,6 +63,9 @@ function createHistoryIncrementalStatusService(context = {}) {
     incrementalStatusInFlight = true;
     try {
       const threadEstimate = readThreadEstimate();
+      const threadProgress = typeof readThreadProgress === 'function'
+        ? readThreadProgress()
+        : { threadsDone: 0, threadsTotal: 0 };
       const topEmojiEntries = await getStatusTopEmojiEntriesForStatusUpdate({
         allowApplicationSync: false
       });
@@ -78,6 +82,8 @@ function createHistoryIncrementalStatusService(context = {}) {
         liveSentMessages: getLivePendingMessageCount(liveCaptureState),
         targetRps: requestPacer.getRequestsPerSecond(),
         ...readRateLimitPressure(),
+        threadsDone: Math.max(0, Number(threadProgress?.threadsDone || 0)),
+        threadsTotal: Math.max(0, Number(threadProgress?.threadsTotal || 0)),
         threadEstimatedRemaining: threadEstimate.estimatedRemaining,
         threadEstimatedTotal: threadEstimate.estimatedTotal,
         topEmojiEntries,

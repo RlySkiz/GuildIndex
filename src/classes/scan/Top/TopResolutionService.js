@@ -1,5 +1,5 @@
 const { PermissionsBitField } = require('discord.js');
-const StatsAggregationService = require('../Stats/StatsAggregationService');
+const statsDomain = require('../Stats');
 const EmojiTokenService = require('../Emoji/EmojiTokenService');
 
 const parseCustomEmojiToken = EmojiTokenService.parseCustomEmojiToken;
@@ -17,7 +17,7 @@ function formatLocationDisplayName(location = {}) {
 }
 
 function getTopEmojis(stats, limit = 20) {
-  return StatsAggregationService.getTopEmojis(stats, limit, parseCustomEmojiToken);
+  return statsDomain.getTopEmojis(stats, limit, parseCustomEmojiToken);
 }
 
 function canUseExternalEmojisInChannel(channel, botUser) {

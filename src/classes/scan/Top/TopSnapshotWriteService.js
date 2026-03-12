@@ -1,6 +1,7 @@
+const { Helper } = require('../../../util/Helper');
+
 function createTopSnapshotWriteService(context = {}) {
   const {
-    fs,
     runningStats,
     topEmojiPath,
     topChannelsPath,
@@ -36,17 +37,13 @@ function createTopSnapshotWriteService(context = {}) {
       if (resolvedFromCache.length > 0) {
         resolvedTopEmojis = resolvedFromCache.slice(0, 100);
       } else {
-        try {
-          const existingRaw = await fs.readFile(topEmojiPath, 'utf8');
-          const existingParsed = JSON.parse(existingRaw);
-          if (Array.isArray(existingParsed?.emojis) && existingParsed.emojis.length) {
-            resolvedTopEmojis = existingParsed.emojis.slice(0, 100);
-          } else if (Array.isArray(existingParsed?.topEmojisResolved) && existingParsed.topEmojisResolved.length) {
-            resolvedTopEmojis = existingParsed.topEmojisResolved.slice(0, 100);
-          } else if (Array.isArray(existingParsed?.topEmojis) && existingParsed.topEmojis.length) {
-            resolvedTopEmojis = existingParsed.topEmojis.slice(0, 100);
-          }
-        } catch {
+        const existingParsed = await Helper.readJsonIfExists(topEmojiPath);
+        if (Array.isArray(existingParsed?.emojis) && existingParsed.emojis.length) {
+          resolvedTopEmojis = existingParsed.emojis.slice(0, 100);
+        } else if (Array.isArray(existingParsed?.topEmojisResolved) && existingParsed.topEmojisResolved.length) {
+          resolvedTopEmojis = existingParsed.topEmojisResolved.slice(0, 100);
+        } else if (Array.isArray(existingParsed?.topEmojis) && existingParsed.topEmojis.length) {
+          resolvedTopEmojis = existingParsed.topEmojis.slice(0, 100);
         }
       }
 

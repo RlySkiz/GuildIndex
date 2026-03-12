@@ -1,5 +1,6 @@
 const path = require('path');
 const { Helper } = require('../../../util/Helper');
+const { mergePersistedSummaryFields } = require('../Files/OutputService');
 
 function createPersistedStatsHydrator(deps = {}) {
   const {
@@ -73,12 +74,11 @@ function createPersistedStatsHydrator(deps = {}) {
           ? output.runtime.stats
           : null)
     );
-    const persistedReportSummary = (
-      output?.summary && typeof output.summary === 'object'
-        ? output.summary
-        : (output?.runtime?.reportSummary && typeof output.runtime.reportSummary === 'object'
-          ? output.runtime.reportSummary
-          : {})
+    const persistedReportSummary = mergePersistedSummaryFields(
+      output?.summary && typeof output.summary === 'object' ? output.summary : {},
+      output?.runtime?.reportSummary && typeof output.runtime.reportSummary === 'object'
+        ? output.runtime.reportSummary
+        : {}
     );
 
     if (artifactStats && typeof artifactStats === 'object') {

@@ -1,10 +1,17 @@
-const fs = require('fs/promises');
-const path = require('path');
 const { Helper } = require('../../../util/Helper');
+const {
+  loadCheckpointsState,
+  loadEmojiSyncState,
+  saveCheckpointsState,
+  saveEmojiSyncState
+} = require('../../storage/Services/Persistent/FileService');
 const {
   normalizeEmojiSyncState,
   emojiSyncFootprint
 } = require('../../storage/Services/Persistent/RuntimeStateService');
+const {
+  readFirstKnownScanStartMsFromLocationSnapshots
+} = require('../../storage/Services/Message/SnapshotService');
 
 function createFreshScanState() {
   return {
@@ -26,14 +33,7 @@ function createFreshScanState() {
 }
 
 async function readScanState(checkpointsPath) {
-  const parsed = await Helper.readJsonIfExists(checkpointsPath);
-  if (!parsed || typeof parsed !== 'object') {
-    return {};
-  }
-  if (parsed.checkpoints && typeof parsed.checkpoints === 'object') {
-    return parsed.checkpoints;
-  }
-  return parsed;
+  return loadCheckpointsState({}, checkpointsPath, checkpointsPath);
 }
 
 async function sumCheckpointMessageCounts(checkpointsPath) {
@@ -63,22 +63,8 @@ async function readPersistedStatusMessage(statePath) {
 }
 
 async function readPersistedEmojiSyncState(statePath, emojiSyncPath = null) {
-  const normalizedEmojiPath = String(emojiSyncPath || '').trim();
-  const legacyEmojiPath = normalizedEmojiPath
-    ? normalizedEmojiPath.replace(/emoji\.json$/i, 'emoji_sync.json')
-    : null;
-  const candidates = [normalizedEmojiPath, legacyEmojiPath, statePath].filter(Boolean);
-  for (const filePath of candidates) {
-    const parsed = await Helper.readJsonIfExists(filePath);
-    if (parsed && typeof parsed === 'object' && parsed.queuedDeleteOrder && Array.isArray(parsed.queuedDeleteOrder)) {
-      return normalizeEmojiSyncState(parsed);
-    }
-    if (parsed && typeof parsed === 'object' && parsed.emojiSync && typeof parsed.emojiSync === 'object') {
-      return normalizeEmojiSyncState(parsed.emojiSync || {});
-    }
-  }
-
-  return normalizeEmojiSyncState({});
+  const parsed = await loadEmojiSyncState({}, emojiSyncPath, statePath);
+  return normalizeEmojiSyncState(parsed || {});
 }
 
 async function writeEmojiSyncState(emojiSyncPath, emojiSync = {}) {
@@ -87,12 +73,11 @@ async function writeEmojiSyncState(emojiSyncPath, emojiSync = {}) {
     return;
   }
 
-  await fs.mkdir(path.dirname(normalizedPath), { recursive: true });
-  await Helper.writeJsonAtomic(normalizedPath, normalizeEmojiSyncState(emojiSync));
+  await saveEmojiSyncState(normalizedPath, normalizeEmojiSyncState(emojiSync));
 }
 
 async function writeScanState(statePath, state) {
-  await fs.mkdir(path.dirname(statePath), { recursive: true });
+  await Helper.ensureParentDirectory(statePath);
   await Helper.writeJsonAtomic(statePath, state);
 }
 
@@ -114,8 +99,7 @@ async function persistStatusMessageToState(statePath, statusMessage) {
 }
 
 async function writeCheckpointsState(checkpointsPath, checkpoints = {}) {
-  await fs.mkdir(path.dirname(checkpointsPath), { recursive: true });
-  await Helper.writeJsonAtomic(checkpointsPath, checkpoints);
+  await saveCheckpointsState(checkpointsPath, checkpoints);
 }
 
 async function writeStrictResetBaselineArtifacts(statePath, checkpointsPath) {
@@ -165,38 +149,22 @@ async function ensureFreshResetBaselineState(statePath, checkpointsPath) {
   };
 }
 
-async function readFirstKnownScanStartMs(statePath, snapshotDirPath = null) {
+async function readFirstKnownScanStartMs(statePath, messagesRootPath = null) {
   const candidates = [];
+  const parsedState = await Helper.readJsonIfExists(statePath);
+  const persistedStartedAtMs = Helper.parseIsoTimestampMs(parsedState?.lastRunStartedAt);
+  if (persistedStartedAtMs != null) {
+    candidates.push(persistedStartedAtMs);
+  }
 
-  const collectFromRaw = (raw) => {
+  if (messagesRootPath) {
     try {
-      const parsed = JSON.parse(raw);
-      const ms = Helper.parseIsoTimestampMs(parsed?.lastRunStartedAt);
-      if (ms != null) {
-        candidates.push(ms);
+      const locationSnapshotMs = await readFirstKnownScanStartMsFromLocationSnapshots(messagesRootPath);
+      if (locationSnapshotMs != null) {
+        candidates.push(locationSnapshotMs);
       }
     } catch {
     }
-  };
-
-  try {
-    const raw = await fs.readFile(statePath, 'utf8');
-    collectFromRaw(raw);
-  } catch {
-  }
-
-  const snapshotDir = String(snapshotDirPath || '').trim() || `${statePath}.snapshots`;
-  try {
-    const entries = await fs.readdir(snapshotDir);
-    const snapshotFiles = entries.filter((name) => name.endsWith('.json'));
-    for (const name of snapshotFiles) {
-      try {
-        const raw = await fs.readFile(path.join(snapshotDir, name), 'utf8');
-        collectFromRaw(raw);
-      } catch {
-      }
-    }
-  } catch {
   }
 
   if (!candidates.length) {

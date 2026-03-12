@@ -13,6 +13,8 @@ function createDefaultCheckpoint(id) {
     needsRetry: false,
     retryCount: 0,
     lastError: null,
+    first10MessageIds: [],
+    last10ScannedIds: [],
     updatedAt: null
   };
 }
@@ -47,6 +49,19 @@ function getEmojiSyncState(state = {}) {
           .filter((item) => item && item[0] && Number.isFinite(item[1]))
       : []
   };
+}
+
+function createEmojiAssetSizeMap(syncState = {}) {
+  const normalized = getEmojiSyncState({ emojiSync: syncState });
+  return new Map(
+    normalized.emojiAssetSizePairs
+      .map((item) => (
+        Array.isArray(item) && item.length >= 2
+          ? [String(item[0] || '').trim(), Math.max(0, Number(item[1] || 0))]
+          : null
+      ))
+      .filter((item) => item && item[0] && Number.isFinite(item[1]))
+  );
 }
 
 function normalizeEmojiSyncState(next = {}, previous = null) {
@@ -118,6 +133,7 @@ function normalizeRuntimeSnapshot(next = {}, previous = null) {
 module.exports = {
   createDefaultCheckpoint,
   getEmojiSyncState,
+  createEmojiAssetSizeMap,
   normalizeEmojiSyncState,
   emojiSyncFootprint,
   getRuntimeSnapshot,

@@ -1,9 +1,10 @@
-const fs = require('fs/promises');
+const { Helper } = require('../../../util/Helper');
 
 function createArtifactStatsRebuilder(deps = {}) {
   const {
     listMessageShardFiles,
-    CUSTOM_EMOJI_SIZE_FALLBACK_BYTES
+    CUSTOM_EMOJI_SIZE_FALLBACK_BYTES,
+    parseCustomEmojiToken
   } = deps;
 
   async function rebuildArtifactStatsFromStoredMessages(messagesRootPath, emojiAssetSizeById = new Map()) {
@@ -15,10 +16,8 @@ function createArtifactStatsRebuilder(deps = {}) {
     const deletedIds = new Set();
     for (const filePath of files) {
       try {
-        const raw = await fs.readFile(filePath, 'utf8');
-        const lines = raw.split('\n').filter(Boolean);
-        for (const line of lines) {
-          const parsed = JSON.parse(line);
+        const lines = await Helper.readJsonLinesIfExists(filePath);
+        for (const parsed of lines) {
           if (String(parsed?.recordType || '') === 'message-delete' && parsed?.id) {
             deletedIds.add(String(parsed.id));
           }
@@ -52,10 +51,8 @@ function createArtifactStatsRebuilder(deps = {}) {
 
     for (const filePath of files) {
       try {
-        const raw = await fs.readFile(filePath, 'utf8');
-        const lines = raw.split('\n').filter(Boolean);
-        for (const line of lines) {
-          const parsed = JSON.parse(line);
+        const lines = await Helper.readJsonLinesIfExists(filePath);
+        for (const parsed of lines) {
           if (parsed?.recordType) {
             continue;
           }
@@ -97,7 +94,14 @@ function createArtifactStatsRebuilder(deps = {}) {
             } else {
               const token = String(ref?.token || '').trim();
               if (token) {
-                uniqueEmojiRefs.add(`unicode:${token}`);
+                const custom = typeof parseCustomEmojiToken === 'function'
+                  ? parseCustomEmojiToken(token)
+                  : null;
+                if (custom?.id) {
+                  uniqueEmojiRefs.add(`custom:${custom.id}`);
+                } else {
+                  uniqueEmojiRefs.add(`unicode:${token}`);
+                }
               }
             }
           }
@@ -108,7 +112,14 @@ function createArtifactStatsRebuilder(deps = {}) {
             } else {
               const token = String(reaction?.emoji || '').trim();
               if (token) {
-                uniqueEmojiRefs.add(`unicode:${token}`);
+                const custom = typeof parseCustomEmojiToken === 'function'
+                  ? parseCustomEmojiToken(token)
+                  : null;
+                if (custom?.id) {
+                  uniqueEmojiRefs.add(`custom:${custom.id}`);
+                } else {
+                  uniqueEmojiRefs.add(`unicode:${token}`);
+                }
               }
             }
           }

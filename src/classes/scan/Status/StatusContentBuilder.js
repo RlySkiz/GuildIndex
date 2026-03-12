@@ -1,4 +1,140 @@
+const { DISCORD_MESSAGE_MAX_CHARS } = require('../../../config');
 const { Helper } = require('../../../util/Helper');
+
+function readDisplayStat(...values) {
+  return values.reduce((max, value) => {
+    const numeric = Math.max(0, Number(value || 0));
+    return Math.max(max, Number.isFinite(numeric) ? numeric : 0);
+  }, 0);
+}
+
+function mergeStatusDisplayStats(params = {}) {
+  const {
+    stats = {},
+    reportSummary = {},
+    artifactStats = {},
+    checkpointScanned = 0,
+    totalMessagesOverride = null
+  } = params;
+
+  const merged = {
+    historyMessagesScanned: readDisplayStat(
+      stats?.historyMessagesScanned,
+      artifactStats?.historyMessagesScanned
+    ),
+    liveMessagesApplied: readDisplayStat(
+      stats?.liveMessagesApplied,
+      artifactStats?.liveMessagesApplied
+    ),
+    totalEstimatedBytes: readDisplayStat(
+      stats?.totalEstimatedBytes,
+      reportSummary?.totalEstimatedBytes,
+      artifactStats?.totalEstimatedBytes
+    ),
+    apiPayloadBytes: readDisplayStat(
+      stats?.apiPayloadBytes,
+      reportSummary?.apiPayloadBytes,
+      artifactStats?.apiPayloadBytes
+    ),
+    attachmentCount: readDisplayStat(
+      stats?.attachmentCount,
+      reportSummary?.attachmentCount,
+      artifactStats?.attachmentCount
+    ),
+    attachmentBytes: readDisplayStat(
+      stats?.attachmentBytes,
+      reportSummary?.attachmentBytes,
+      artifactStats?.attachmentBytes
+    ),
+    attachmentImageCount: readDisplayStat(
+      stats?.attachmentImageCount,
+      reportSummary?.attachmentImageCount,
+      artifactStats?.attachmentImageCount
+    ),
+    attachmentImageBytes: readDisplayStat(
+      stats?.attachmentImageBytes,
+      reportSummary?.attachmentImageBytes,
+      artifactStats?.attachmentImageBytes
+    ),
+    attachmentVideoCount: readDisplayStat(
+      stats?.attachmentVideoCount,
+      reportSummary?.attachmentVideoCount,
+      artifactStats?.attachmentVideoCount
+    ),
+    attachmentVideoBytes: readDisplayStat(
+      stats?.attachmentVideoBytes,
+      reportSummary?.attachmentVideoBytes,
+      artifactStats?.attachmentVideoBytes
+    ),
+    attachmentOtherCount: readDisplayStat(
+      stats?.attachmentOtherCount,
+      reportSummary?.attachmentOtherCount,
+      artifactStats?.attachmentOtherCount
+    ),
+    attachmentOtherBytes: readDisplayStat(
+      stats?.attachmentOtherBytes,
+      reportSummary?.attachmentOtherBytes,
+      artifactStats?.attachmentOtherBytes
+    ),
+    gifCount: readDisplayStat(
+      stats?.gifCount,
+      reportSummary?.gifCount,
+      artifactStats?.gifCount
+    ),
+    gifBytes: readDisplayStat(
+      stats?.gifBytes,
+      reportSummary?.gifBytes,
+      artifactStats?.gifBytes
+    ),
+    stickerCount: readDisplayStat(
+      stats?.stickerCount,
+      reportSummary?.stickerCount,
+      artifactStats?.stickerCount
+    ),
+    stickerBytes: readDisplayStat(
+      stats?.stickerBytes,
+      reportSummary?.stickerBytes,
+      artifactStats?.stickerBytes
+    ),
+    emojiCount: readDisplayStat(
+      stats?.emojiCount,
+      reportSummary?.emojiCount,
+      artifactStats?.emojiCount
+    ),
+    reactionEmojiCount: readDisplayStat(
+      stats?.reactionEmojiCount,
+      reportSummary?.reactionEmojiCount,
+      artifactStats?.reactionEmojiCount
+    ),
+    uniqueEmojiCount: readDisplayStat(
+      stats?.uniqueEmojiCount,
+      reportSummary?.uniqueEmojiCount,
+      artifactStats?.uniqueEmojiCount
+    ),
+    uniqueEmojiAssetBytes: readDisplayStat(
+      stats?.uniqueEmojiAssetBytes,
+      reportSummary?.uniqueEmojiAssetBytes,
+      reportSummary?.uniqueEmojiBytes,
+      artifactStats?.uniqueEmojiAssetBytes,
+      artifactStats?.uniqueEmojiBytes
+    )
+  };
+
+  merged.totalMessages = readDisplayStat(
+    totalMessagesOverride,
+    stats?.totalMessages,
+    reportSummary?.totalMessages,
+    artifactStats?.totalMessages,
+    merged.historyMessagesScanned + merged.liveMessagesApplied,
+    checkpointScanned
+  );
+  merged.totalEstimatedBytes = Math.max(
+    merged.totalEstimatedBytes,
+    merged.apiPayloadBytes + merged.attachmentBytes + merged.uniqueEmojiAssetBytes
+  );
+
+  return merged;
+}
 
 function createStatusContentBuilder(deps = {}) {
   const {
@@ -11,8 +147,14 @@ function createStatusContentBuilder(deps = {}) {
     normalizeAttachmentTotals,
     formatBytes,
     resolvePreferredTopEmojiDisplay,
-    formatLocationDisplayName
+    formatLocationDisplayName,
+    discordMessageMaxChars
   } = deps;
+
+  const maxDiscordMessageChars = Math.max(
+    1,
+    Number(discordMessageMaxChars || DISCORD_MESSAGE_MAX_CHARS)
+  );
 
 function buildStatusContent(params = {}) {
   const {
@@ -64,7 +206,8 @@ function buildStatusContent(params = {}) {
   const nowEpochSeconds = Math.floor(nowMs / 1000);
   const liveMessagesDisplay = Math.max(0, Number(liveSentMessages ?? queueSize ?? 0));
   const liveMessagesPlus = liveMessagesApproximate ? '+' : '';
-  const appendCharCounter = (text, maxChars = 2000) => {
+  const suppressScanRate = Boolean(params.suppressScanRate);
+  const appendCharCounter = (text, maxChars = maxDiscordMessageChars) => {
     const totalLabel = new Intl.NumberFormat('de-DE').format(maxChars);
     let counter = '(0/2.000)';
 
@@ -158,8 +301,12 @@ function buildStatusContent(params = {}) {
       checkpointScanned += Number(cp.messageCount || 0);
     }
   }
-  const statsScanned = Number(stats.historyMessagesScanned || 0) + Number(stats.liveMessagesApplied || 0);
-  const runScanned = Math.max(0, Math.max(checkpointScanned, statsScanned));
+  const resolvedStats = mergeStatusDisplayStats({
+    stats,
+    reportSummary,
+    checkpointScanned
+  });
+  const runScanned = Math.max(0, Number(resolvedStats.totalMessages || 0));
   const rate = formatLocalizedDecimal(runScanned / elapsedSeconds, 0);
   const channelsDoneNumeric = Math.max(0, Number(channelsDone ?? 0));
   const channelsDoneLabel = formatGroupedNumber(channelsDoneNumeric);
@@ -219,18 +366,18 @@ function buildStatusContent(params = {}) {
     ? `<t:${Math.floor(Number(createdOnSourceMs) / 1000)}:F> | <t:${Math.floor(Number(createdOnSourceMs) / 1000)}:R>`
     : null;
   const estimatedSizeBytes = Number(reportSummary?.totalEstimatedBytes || 0);
-  const dynamicEstimatedSizeBytes = Math.max(0, Number(stats?.totalEstimatedBytes || 0));
-  const payloadEstimateBytes = Math.max(0, Number(stats?.apiPayloadBytes || 0));
-  const reactionEmojiCount = Math.max(0, Number(stats?.reactionEmojiCount || 0));
-  const uniqueEmojiCount = Math.max(0, Number(stats?.uniqueEmojiCount || 0));
-  const emojiStorageBytes = Math.max(0, Number(stats?.uniqueEmojiAssetBytes || 0));
-  const normalizedAttachmentTotals = normalizeAttachmentTotals(stats);
+  const dynamicEstimatedSizeBytes = readDisplayStat(resolvedStats.totalEstimatedBytes);
+  const payloadEstimateBytes = readDisplayStat(resolvedStats.apiPayloadBytes);
+  const reactionEmojiCount = readDisplayStat(resolvedStats.reactionEmojiCount);
+  const uniqueEmojiCount = readDisplayStat(resolvedStats.uniqueEmojiCount);
+  const emojiStorageBytes = readDisplayStat(resolvedStats.uniqueEmojiAssetBytes);
+  const normalizedAttachmentTotals = normalizeAttachmentTotals(resolvedStats);
   const displayAttachmentCount = Number(normalizedAttachmentTotals.attachmentCount || 0) > 0
     ? Math.max(0, Number(normalizedAttachmentTotals.attachmentCount || 0))
-    : Math.max(0, Number(stats?.attachmentCount || 0));
+    : readDisplayStat(resolvedStats.attachmentCount);
   const displayAttachmentBytes = Number(normalizedAttachmentTotals.attachmentBytes || 0) > 0
     ? Math.max(0, Number(normalizedAttachmentTotals.attachmentBytes || 0))
-    : Math.max(0, Number(stats?.attachmentBytes || 0));
+    : readDisplayStat(resolvedStats.attachmentBytes);
   const referenceStorageEstimateBytes =
     payloadEstimateBytes +
     displayAttachmentBytes +
@@ -270,23 +417,23 @@ function buildStatusContent(params = {}) {
   };
 
   const detailedAttachmentLines = [
-    `- Emoji: ${formatGroupedNumber(stats.emojiCount)} | + ${formatGroupedNumber(reactionEmojiCount)} Reacts | ${formatGroupedNumber(uniqueEmojiCount)} Unique (${formatBytes(emojiStorageBytes)})`,
+    `- Emoji: ${formatGroupedNumber(resolvedStats.emojiCount)} | + ${formatGroupedNumber(reactionEmojiCount)} Reacts | ${formatGroupedNumber(uniqueEmojiCount)} Unique (${formatBytes(emojiStorageBytes)})`,
     `**API Payload (Message Source .json):** ${formatBytes(payloadEstimateBytes)}`,
     `**Attachments:** ${formatGroupedNumber(displayAttachmentCount)} (${formatBytes(displayAttachmentBytes)})`,
-    `- Images: ${formatGroupedNumber(stats.attachmentImageCount)} (${formatBytes(stats.attachmentImageBytes)})`,
-    `- Videos: ${formatGroupedNumber(stats.attachmentVideoCount)} (${formatBytes(stats.attachmentVideoBytes)})`,
-    `- GIFs: ${formatGroupedNumber(stats.gifCount)} (${formatBytes(stats.gifBytes)})`,
-    `- Stickers: ${formatGroupedNumber(stats.stickerCount)} (${formatBytes(stats.stickerBytes)})`,
-    `- Other: ${formatGroupedNumber(stats.attachmentOtherCount)} (${formatBytes(stats.attachmentOtherBytes)})`
+    `- Images: ${formatGroupedNumber(resolvedStats.attachmentImageCount)} (${formatBytes(resolvedStats.attachmentImageBytes)})`,
+    `- Videos: ${formatGroupedNumber(resolvedStats.attachmentVideoCount)} (${formatBytes(resolvedStats.attachmentVideoBytes)})`,
+    `- GIFs: ${formatGroupedNumber(resolvedStats.gifCount)} (${formatBytes(resolvedStats.gifBytes)})`,
+    `- Stickers: ${formatGroupedNumber(resolvedStats.stickerCount)} (${formatBytes(resolvedStats.stickerBytes)})`,
+    `- Other: ${formatGroupedNumber(resolvedStats.attachmentOtherCount)} (${formatBytes(resolvedStats.attachmentOtherBytes)})`
   ];
 
   const compactAttachmentLines = [
-    `- Emoji: ${formatGroupedNumber(stats.emojiCount)} | +${formatGroupedNumber(reactionEmojiCount)}r | ${formatGroupedNumber(uniqueEmojiCount)}u (${formatBytes(emojiStorageBytes)})`,
+    `- Emoji: ${formatGroupedNumber(resolvedStats.emojiCount)} | +${formatGroupedNumber(reactionEmojiCount)}r | ${formatGroupedNumber(uniqueEmojiCount)}u (${formatBytes(emojiStorageBytes)})`,
     `**API Payload (Message Source .json):** ${formatBytes(payloadEstimateBytes)}`,
     `**Attachments:** ${formatGroupedNumber(displayAttachmentCount)} (${formatBytes(displayAttachmentBytes)})`,
-    `- Image: ${formatGroupedNumber(stats.attachmentImageCount)} (${formatBytes(stats.attachmentImageBytes)}) | Video: ${formatGroupedNumber(stats.attachmentVideoCount)} (${formatBytes(stats.attachmentVideoBytes)})`,
-    `- GIF: ${formatGroupedNumber(stats.gifCount)} (${formatBytes(stats.gifBytes)}) | Sticker: ${formatGroupedNumber(stats.stickerCount)} (${formatBytes(stats.stickerBytes)})`,
-    `- Other: ${formatGroupedNumber(stats.attachmentOtherCount)} (${formatBytes(stats.attachmentOtherBytes)})`
+    `- Image: ${formatGroupedNumber(resolvedStats.attachmentImageCount)} (${formatBytes(resolvedStats.attachmentImageBytes)}) | Video: ${formatGroupedNumber(resolvedStats.attachmentVideoCount)} (${formatBytes(resolvedStats.attachmentVideoBytes)})`,
+    `- GIF: ${formatGroupedNumber(resolvedStats.gifCount)} (${formatBytes(resolvedStats.gifBytes)}) | Sticker: ${formatGroupedNumber(resolvedStats.stickerCount)} (${formatBytes(resolvedStats.stickerBytes)})`,
+    `- Other: ${formatGroupedNumber(resolvedStats.attachmentOtherCount)} (${formatBytes(resolvedStats.attachmentOtherBytes)})`
   ];
 
   const statusTopEmojis = topEmojis.slice(0, resolvedTopAmounts.emoji);
@@ -297,7 +444,7 @@ function buildStatusContent(params = {}) {
     const rawLabel = resolvePreferredTopEmojiDisplay(entry);
     const label = trimText(rawLabel, labelMax);
     const suffix = entry.postable === false ? ' (not postable by bot)' : '';
-    return `${index + 1}. ${label} — ${formatGroupedNumber(entry.count)}${suffix}`;
+    return `${index + 1}. ${label} - ${formatGroupedNumber(entry.count)}${suffix}`;
   };
   const formatLocationRef = (entry = {}) => {
     const id = String(entry.locationId || '').trim();
@@ -327,6 +474,20 @@ function buildStatusContent(params = {}) {
     : [];
 
   const scopedChannelId = String(scopeChannelId || '').trim();
+  const shouldSuppressDisplayedScanRate =
+    isIdlePhase ||
+    suppressScanRate ||
+    /Resolving startup backlog/i.test(String(phaseLabel || ''));
+  const detailedMessagesLine = shouldSuppressDisplayedScanRate
+    ? `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ` +
+      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`
+    : `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ${rate}/sec scanned | ` +
+      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`;
+  const compactMessagesLine = shouldSuppressDisplayedScanRate
+    ? `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ` +
+      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`
+    : `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ${rate}/sec scanned | ` +
+      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`;
   const titleLine = scopedChannelId
     ? `# Discord Scan Status - <#${scopedChannelId}>`
     : '# Discord Scan Status';
@@ -344,8 +505,7 @@ function buildStatusContent(params = {}) {
     showThreadProgress
       ? `**Progress:** Channels (${channelsDoneLabel}/${channelsTotalLabel}) - Threads (${threadsDoneLabel}/${threadsTotalLabel})`
       : `**Progress:** Channels (${channelsDoneLabel}/${channelsTotalLabel})`,
-    `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ${rate}/sec scanned | ` +
-      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`,
+    detailedMessagesLine,
     `**New Live Messages:** ${formatGroupedNumber(liveMessagesDisplay)}${liveMessagesPlus}`
   ].filter(Boolean);
 
@@ -361,8 +521,7 @@ function buildStatusContent(params = {}) {
     showThreadProgress
       ? `**Progress:** Channel ${channelsDoneLabel}/${channelsTotalLabel} - Thread ${threadsDoneLabel}/${threadsTotalLabel}`
       : `**Progress:** Channel ${channelsDoneLabel}/${channelsTotalLabel}`,
-    `**Messages:** ${formatGroupedNumber(totalMessagesForDisplay)} | ${rate}/sec scanned | ` +
-      `${messagesPerDaySinceCreation != null ? formatLocalizedDecimal(messagesPerDaySinceCreation, 1) : '0,0'}/day posted by members`,
+    compactMessagesLine,
     `**New Live Messages:** ${formatGroupedNumber(liveMessagesDisplay)}${liveMessagesPlus}`
   ].filter(Boolean);
 
@@ -407,7 +566,7 @@ function buildStatusContent(params = {}) {
   let attachmentLines = useCompactMode ? [...compactAttachmentLines] : [...detailedAttachmentLines];
   let footerLines = useCompactMode ? [...compactFooterLines] : [...baseFooterLines];
   let content = renderStatus(headerLines, emojiLines, channelLines, posterLines, attachmentLines, footerLines);
-  const maxStatusChars = 2000;
+  const maxStatusChars = maxDiscordMessageChars;
 
   if (content.length > maxStatusChars) {
     headerLines = [...compactHeaderLines];
@@ -445,5 +604,6 @@ function buildStatusContent(params = {}) {
 }
 
 module.exports = {
-  createStatusContentBuilder
+  createStatusContentBuilder,
+  mergeStatusDisplayStats
 };

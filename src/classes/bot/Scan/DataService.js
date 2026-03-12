@@ -1,145 +1,33 @@
-const fs = require('fs/promises');
+const path = require('path');
 const { Helper } = require('../../../util/Helper');
 const { DebugLogger } = require('../../../util/DebugLogger');
-const { Storage } = require('../../../classes/storage/Storage');
+const storage = require('../../../classes/storage/Storage');
+const stats = require('../../scan/Stats');
+const { createEmojiAssetSizeMap } = require('../../storage/Services/Persistent/RuntimeStateService');
+const {
+  collectChannelUpdateBoundaryIds,
+  normalizeChannelUpdateRecords
+} = require('../../storage/Services/Control/StateService');
 const {
   parseCustomEmojiToken
 } = require('../Common/ValueFormatting');
 
 const logger = new DebugLogger({ scope: 'bot/scan-data' });
-const storage = new Storage();
 const readRecentStoredMessageRecordsFromShards = storage.readRecentStoredMessageRecordsFromShards;
-const appendDeletionTombstonesToShards = storage.appendDeletionTombstonesToShards;
+const appendDeletionTombstones = storage.appendDeletionTombstonesToShards;
 const listMessageShardFiles = storage.listMessageShardFiles;
+const artifactStatsRebuilder = stats.createArtifactStatsRebuilder({
+  listMessageShardFiles,
+  CUSTOM_EMOJI_SIZE_FALLBACK_BYTES: stats.CUSTOM_EMOJI_SIZE_FALLBACK_BYTES,
+  parseCustomEmojiToken
+});
 
 async function rebuildArtifactStatsFromLocalMessages(messagesRootPath) {
-  const files = await listMessageShardFiles(messagesRootPath);
-  if (!Array.isArray(files) || files.length === 0) {
-    return null;
-  }
+  const scanRootPath = path.dirname(String(messagesRootPath || '').trim());
+  const persistedEmojiSync = await Helper.readJsonIfExists(path.join(scanRootPath, 'emoji.json'));
+  const emojiAssetSizeById = createEmojiAssetSizeMap(persistedEmojiSync);
 
-  const tombstonedMessageIds = new Set();
-  for (const filePath of files) {
-    try {
-      const raw = await fs.readFile(filePath, 'utf8');
-      const lines = raw.split('\n').filter(Boolean);
-      for (const line of lines) {
-        const parsed = JSON.parse(line);
-        if (String(parsed?.recordType || '') === 'message-delete' && parsed?.id) {
-          tombstonedMessageIds.add(String(parsed.id));
-        }
-      }
-    } catch {
-    }
-  }
-
-  const seenMessageIds = new Set();
-  const totals = {
-    totalMessages: 0,
-    attachmentCount: 0,
-    attachmentBytes: 0,
-    attachmentImageCount: 0,
-    attachmentImageBytes: 0,
-    attachmentVideoCount: 0,
-    attachmentVideoBytes: 0,
-    attachmentOtherCount: 0,
-    attachmentOtherBytes: 0,
-    gifCount: 0,
-    gifBytes: 0,
-    stickerCount: 0,
-    stickerBytes: 0,
-    emojiCount: 0,
-    reactionEmojiCount: 0,
-    apiPayloadBytes: 0,
-    uniqueEmojiCount: 0
-  };
-  const uniqueEmojiRefs = new Set();
-
-  for (const filePath of files) {
-    try {
-      const raw = await fs.readFile(filePath, 'utf8');
-      const lines = raw.split('\n').filter(Boolean);
-      for (const line of lines) {
-        const parsed = JSON.parse(line);
-        if (parsed?.recordType) {
-          continue;
-        }
-
-        const messageId = String(parsed?.id || '').trim();
-        if (!messageId || seenMessageIds.has(messageId) || tombstonedMessageIds.has(messageId)) {
-          continue;
-        }
-        seenMessageIds.add(messageId);
-        totals.totalMessages += 1;
-
-        const analysis = parsed?.artifactAnalysis || {};
-        const reactions = parsed?.reactions || {};
-        totals.attachmentCount += Math.max(0, Number(analysis.attachmentCount || 0));
-        totals.attachmentBytes += Math.max(0, Number(analysis.attachmentBytes || 0));
-        totals.attachmentImageCount += Math.max(
-          0,
-          Number(analysis?.attachmentTypeCounts?.images ?? analysis?.attachmentImageCount ?? 0)
-        );
-        totals.attachmentImageBytes += Math.max(
-          0,
-          Number(analysis?.attachmentTypeBytes?.images ?? analysis?.attachmentImageBytes ?? 0)
-        );
-        totals.attachmentVideoCount += Math.max(
-          0,
-          Number(analysis?.attachmentTypeCounts?.videos ?? analysis?.attachmentVideoCount ?? 0)
-        );
-        totals.attachmentVideoBytes += Math.max(
-          0,
-          Number(analysis?.attachmentTypeBytes?.videos ?? analysis?.attachmentVideoBytes ?? 0)
-        );
-        totals.attachmentOtherCount +=
-          Math.max(0, Number(analysis?.attachmentTypeCounts?.other ?? analysis?.attachmentOtherCount ?? 0)) +
-          Math.max(0, Number(analysis?.attachmentTypeCounts?.audio || 0)) +
-          Math.max(0, Number(analysis?.attachmentTypeCounts?.files || 0));
-        totals.attachmentOtherBytes +=
-          Math.max(0, Number(analysis?.attachmentTypeBytes?.other ?? analysis?.attachmentOtherBytes ?? 0)) +
-          Math.max(0, Number(analysis?.attachmentTypeBytes?.audio || 0)) +
-          Math.max(0, Number(analysis?.attachmentTypeBytes?.files || 0));
-        totals.gifCount += Math.max(0, Number(analysis.gifCount || 0));
-        totals.gifBytes += Math.max(0, Number(analysis.gifBytes || 0));
-        totals.stickerCount += Math.max(0, Number(analysis.stickerCount || 0));
-        totals.stickerBytes += Math.max(0, Number(analysis.stickerBytes || 0));
-        totals.emojiCount += Math.max(0, Number(analysis.emojiCount || 0));
-        totals.reactionEmojiCount += Math.max(0, Number(reactions.uniqueReactions || 0));
-        totals.apiPayloadBytes += Math.max(0, Number(analysis.apiPayloadBytes || 0));
-
-        for (const ref of (analysis?.emojiRefs || [])) {
-          const token = String(ref?.token || '').trim();
-          if (!token) {
-            continue;
-          }
-          const custom = parseCustomEmojiToken(token);
-          if (custom?.id) {
-            uniqueEmojiRefs.add(`custom:${custom.id}`);
-          } else {
-            uniqueEmojiRefs.add(`unicode:${token}`);
-          }
-        }
-
-        for (const reactionEntry of (reactions?.entries || [])) {
-          const token = String(reactionEntry?.emoji || '').trim();
-          if (!token) {
-            continue;
-          }
-          const custom = parseCustomEmojiToken(token);
-          if (custom?.id) {
-            uniqueEmojiRefs.add(`custom:${custom.id}`);
-          } else {
-            uniqueEmojiRefs.add(`unicode:${token}`);
-          }
-        }
-      }
-    } catch {
-    }
-  }
-
-  totals.uniqueEmojiCount = uniqueEmojiRefs.size;
-  return totals;
+  return artifactStatsRebuilder.rebuildArtifactStatsFromStoredMessages(messagesRootPath, emojiAssetSizeById);
 }
 
 async function fetchCheckpointCatchupMessages(channel, newestSeenId) {
@@ -149,7 +37,7 @@ async function fetchCheckpointCatchupMessages(channel, newestSeenId) {
 
   const output = [];
   const seen = new Set();
-  const overlapCutoff = Helper.snowflakeToTimestampMs(newestSeenId) - 60_000;
+  const baselineId = Helper.snowflakeToBigInt(newestSeenId);
 
   try {
     const overlap = await channel.messages.fetch({
@@ -160,7 +48,7 @@ async function fetchCheckpointCatchupMessages(channel, newestSeenId) {
 
     for (const message of overlap.values()) {
       if (seen.has(message.id)) continue;
-      if (Number(message.createdTimestamp || 0) >= overlapCutoff) {
+      if (Helper.snowflakeToBigInt(message.id) > baselineId) {
         seen.add(message.id);
         output.push(message);
       }
@@ -205,14 +93,7 @@ async function fetchCheckpointCatchupMessages(channel, newestSeenId) {
 }
 
 async function resolveInitialBacklogApproximation(guild, records = []) {
-  const normalizedRecords = (Array.isArray(records) ? records : []).filter((record) => {
-    const totalNewMessages = Math.max(0, Number(record?.totalNewMessages || 0));
-    const boundaryCount =
-      (Array.isArray(record?.lastMessageIds) ? record.lastMessageIds : []).filter(Boolean).length +
-      (Array.isArray(record?.newestMessageIds) ? record.newestMessageIds : []).filter(Boolean).length +
-      (record?.lastMessageId ? 1 : 0);
-    return totalNewMessages > 0 || boundaryCount > 0;
-  });
+  const normalizedRecords = normalizeChannelUpdateRecords(records);
   logger.info(`startup-backlog resolving startup backlog estimate across ${normalizedRecords.length} channel/thread locations...`);
   if (!guild || !normalizedRecords.length) {
     const totalLowerBound = normalizedRecords.reduce((sum, record) => (
@@ -235,11 +116,7 @@ async function resolveInitialBacklogApproximation(guild, records = []) {
     const locationId = String(record?.channelId || '').trim();
     const parentId = String(record?.parentId || '').trim() || null;
     const lowerBound = Math.max(0, Number(record?.totalNewMessages || 0));
-    const boundaryIds = new Set(
-      (Array.isArray(record?.lastMessageIds) ? record.lastMessageIds : [])
-        .map((id) => String(id || '').trim())
-        .filter(Boolean)
-    );
+    const boundaryIds = new Set(collectChannelUpdateBoundaryIds(record));
 
     const nextRecord = {
       channelId: locationId,
@@ -266,6 +143,26 @@ async function resolveInitialBacklogApproximation(guild, records = []) {
       unresolvedCount += 1;
       totalMessages += lowerBound;
       nextRecords.push(nextRecord);
+      continue;
+    }
+
+    const currentHeadId = String(location?.lastMessageId || '').trim();
+    if (currentHeadId && boundaryIds.has(currentHeadId)) {
+      resolvedCount += 1;
+      totalMessages += lowerBound;
+      if (lowerBound > 0) {
+        nextRecords.push({
+          ...nextRecord,
+          totalNewMessages: lowerBound,
+          lastMessageIds: []
+        });
+      }
+      if ((resolvedCount + unresolvedCount) % 25 === 0) {
+        logger.info(
+          `startup-backlog progress ${resolvedCount + unresolvedCount}/${normalizedRecords.length} ` +
+          `(resolved=${resolvedCount}, unresolved=${unresolvedCount})`
+        );
+      }
       continue;
     }
 
@@ -307,12 +204,13 @@ async function resolveInitialBacklogApproximation(guild, records = []) {
     }
 
     if (hitBoundary) {
+      const exactTotal = Math.max(0, lowerBound + exactCount);
       resolvedCount += 1;
-      totalMessages += exactCount;
-      if (exactCount > 0) {
+      totalMessages += exactTotal;
+      if (exactTotal > 0) {
         nextRecords.push({
           ...nextRecord,
-          totalNewMessages: exactCount,
+          totalNewMessages: exactTotal,
           lastMessageIds: []
         });
       }
@@ -340,18 +238,10 @@ async function resolveInitialBacklogApproximation(guild, records = []) {
   };
 }
 
-async function readRecentStoredMessageRecords(messagesRootPath, maxRecords = 20000) {
-  return readRecentStoredMessageRecordsFromShards(messagesRootPath, maxRecords);
-}
-
-async function appendDeletionTombstones(messagesRootPath, records = []) {
-  await appendDeletionTombstonesToShards(messagesRootPath, records);
-}
-
 module.exports = {
   rebuildArtifactStatsFromLocalMessages,
   fetchCheckpointCatchupMessages,
   resolveInitialBacklogApproximation,
-  readRecentStoredMessageRecords,
+  readRecentStoredMessageRecords: readRecentStoredMessageRecordsFromShards,
   appendDeletionTombstones
 };

@@ -1,11 +1,14 @@
 const { createService } = require('./Idle/Service');
 
 class Idle {
-  createService(context = {}) {
-    return createService(context);
+  constructor() {
+    this.createService = createService;
   }
 }
 
+const idle = new Idle();
+
 module.exports = {
-  Idle
+  Idle,
+  ...idle
 };

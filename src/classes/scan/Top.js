@@ -8,14 +8,6 @@ class Top {
   constructor() {
     Object.assign(this, topEmoji, topDisplay, topWrite, topBuild, topResolution);
   }
-
-  createTopService() {
-    return {
-      createTopSnapshotWriteService: this.createTopSnapshotWriteService,
-      createTopDisplayConfigService: this.createTopDisplayConfigService,
-      createTopEmojiStatusService: this.createTopEmojiStatusService
-    };
-  }
 }
 
 const top = new Top();

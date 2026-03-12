@@ -1,10 +1,9 @@
-const { PermissionsBitField } = require('discord.js');
 const { Helper } = require('../../../util/Helper');
-const { Storage } = require('../../storage/Storage');
+const storage = require('../../storage/Storage');
+const { createDefaultStatusContentBuilderDependencies } = require('../Status/buildStatusContent');
 const { createOptionsService } = require('./OptionsService');
 
 function createSessionServices(context = {}) {
-  const storage = new Storage();
   const {
     config,
     store,
@@ -38,13 +37,33 @@ function createSessionServices(context = {}) {
     createMessageRecord
   } = shared;
   const maxDynamicRps = Math.max(1, Number(config.maxDynamicRps || 40));
+  const countThreadsInMap = (threadMap) => {
+    let total = 0;
+    for (const threads of threadMap?.values?.() || []) {
+      total += Math.max(0, Number(threads?.size || 0));
+    }
+    return total;
+  };
+
+  const countCompletedThreadsInMap = (threadMap) => {
+    let total = 0;
+    for (const threads of threadMap?.values?.() || []) {
+      for (const thread of threads?.values?.() || []) {
+        const checkpoint = store.getCheckpoint(String(thread?.id || '').trim()) || {};
+        if (checkpoint?.completed) {
+          total += 1;
+        }
+      }
+    }
+    return total;
+  };
 
   const runtimeState = flow.createScanRuntimeState({
     config,
     runningStats,
     scanLogger,
     ConsoleProgressLogger: observer.ConsoleProgressLogger,
-    calculateDirectorySizeBytes: files.FileService.calculateDirectorySizeBytes,
+    calculateDirectorySizeBytes: files.calculateDirectorySizeBytes,
     formatBytes: Helper.formatBytes,
     formatGroupedNumber: Helper.formatGroupedNumber,
     formatLocalizedDecimal: Helper.formatLocalizedDecimal
@@ -53,17 +72,16 @@ function createSessionServices(context = {}) {
   const topDisplayConfigService = top.createTopDisplayConfigService({
     config,
     runningStats,
-    getTopPostedLocations: stats.StatsAggregationService.getTopPostedLocations,
-    getTopReactedMessages: stats.StatsAggregationService.getTopReactedMessages
+    getTopPostedLocations: stats.getTopPostedLocations,
+    getTopReactedMessages: stats.getTopReactedMessages
   });
 
   const topSnapshotWriteService = top.createTopSnapshotWriteService({
-    fs: require('fs/promises'),
     runningStats,
     topEmojiPath: runtimeState.topEmojiPath,
     topChannelsPath: runtimeState.topChannelsPath,
     topReactedPath: runtimeState.topReactedPath,
-    writeJsonAtomic: files.FileService.writeJsonAtomic,
+    writeJsonAtomic: files.writeJsonAtomic,
     buildTopTempSnapshotPayload: (...args) => shared.runningStatsFacadeService.buildTopTempSnapshotPayload(...args),
     getCachedResolvedTopEmojis: () => []
   });
@@ -123,18 +141,9 @@ function createSessionServices(context = {}) {
   const statusService = status.createStatusService({
     persistRuntimeSnapshot,
     shouldSkipHeartbeat: getCancellationRequested,
-    statusContentBuilderDependencies: {
-      formatLocalizedDecimal: Helper.formatLocalizedDecimal,
-      formatGroupedNumber: Helper.formatGroupedNumber,
-      getTopEmojis: top.getTopEmojis,
-      getTopPostedLocations: stats.StatsAggregationService.getTopPostedLocations,
-      getTopReactedMessages: stats.StatsAggregationService.getTopReactedMessages,
-      parseCustomEmojiToken: emoji.parseCustomEmojiToken,
-      normalizeAttachmentTotals: stats.StatsAggregationService.normalizeAttachmentTotals,
-      formatBytes: Helper.formatBytes,
-      resolvePreferredTopEmojiDisplay: top.resolvePreferredTopEmojiDisplay,
-      formatLocationDisplayName: top.formatLocationDisplayName
-    },
+    statusContentBuilderDependencies: createDefaultStatusContentBuilderDependencies({
+      discordMessageMaxChars: config.discordMessageMaxChars
+    }),
     statusReporterDependencies: {
       executeWithRateLimitRetry: shared.executeWithRateLimitRetry,
       canUseExternalEmojisInChannel: top.canUseExternalEmojisInChannel
@@ -168,24 +177,19 @@ function createSessionServices(context = {}) {
     setChannelsReport: (next) => channelState.setChannelsReport(next),
     getHistoryBackfillChannelsTotal: () => historyBackfillChannelsState.getTotal(),
     setHistoryBackfillChannelsTotal: (next) => historyBackfillChannelsState.setTotal(next),
-    enqueueLiveMessage: live.LiveCaptureService.enqueueLiveMessage,
+    enqueueLiveMessage: live.enqueueLiveMessage,
     createMessageRecord,
     extractMessageReactions: (message) => emoji.extractMessageReactions(message, { buildCustomEmojiUrl }),
-    pruneLiveCaptureByMessageId: live.LiveCaptureService.pruneLiveCaptureByMessageId,
-    pruneLiveCaptureByLocation: live.LiveCaptureService.pruneLiveCaptureByLocation,
+    pruneLiveCaptureByMessageId: live.pruneLiveCaptureByMessageId,
+    pruneLiveCaptureByLocation: live.pruneLiveCaptureByLocation,
     removeLocationStorage: storage.removeLocationStorage,
     isScannableParentChannel: flow.isScannableParentChannel,
     decrementReportTargetFromRecord: shared.liveReportProjectionService.decrementReportTargetFromRecord,
-    removeArtifactAnalysisFromStats: stats.StatsAggregationService.removeArtifactAnalysisFromStats,
-    updateTopLocationStats: stats.StatsAggregationService.updateTopLocationStats,
-    updateTopReactedMessages: stats.StatsAggregationService.updateTopReactedMessages,
+    removeArtifactAnalysisFromStats: stats.removeArtifactAnalysisFromStats,
+    updateTopLocationStats: stats.updateTopLocationStats,
+    updateTopReactedMessages: stats.updateTopReactedMessages,
     decrementCheckpointFromRecord: shared.liveReportProjectionService.decrementCheckpointFromRecord,
-    runningStats,
-    scanCommandName: '/scan',
-    maxDynamicRps,
-    enableInternalRateCommand: config.enableInternalRateCommand !== false,
-    getRequestPacer: () => requestPacer,
-    getPermissionsBitField: () => PermissionsBitField
+    runningStats
   });
 
   const optionsService = createOptionsService({
@@ -228,7 +232,7 @@ function createSessionServices(context = {}) {
       guild,
       statusReporter,
       applicationEmojiSyncer,
-      readTopEmojiSeedFromOutput: files.FileService.readTopEmojiSeedFromOutput,
+      readTopEmojiSeedFromOutput: files.readTopEmojiSeedFromOutput,
       resolveTopEmojiEntries: top.resolveTopEmojiEntries,
       getTopEmojis: top.getTopEmojis,
       parseCustomEmojiToken: emoji.parseCustomEmojiToken,
@@ -312,7 +316,7 @@ function createSessionServices(context = {}) {
       startedAtMs,
       runningStats,
       liveCaptureState,
-      getLivePendingMessageCount: live.LiveCaptureService.getLivePendingMessageCount,
+      getLivePendingMessageCount: live.getLivePendingMessageCount,
       requestPacer,
       readRateLimitPressure: () => rateControlService.readRateLimitPressure(),
       getStatusTopEmojiEntriesForStatusUpdate: (...args) => topEmojiStatusService.getStatusTopEmojiEntriesForStatusUpdate(...args),
@@ -353,10 +357,16 @@ function createSessionServices(context = {}) {
         ? historyBackfillChannelsState.getTotal()
         : channelState.getAllChannels().length,
       liveCaptureState,
-      getLivePendingMessageCount: live.LiveCaptureService.getLivePendingMessageCount,
+      getLivePendingMessageCount: live.getLivePendingMessageCount,
       requestPacer,
       readRateLimitPressure: () => rateControlService.readRateLimitPressure(),
       readThreadEstimate: () => history.calculateThreadRoughEstimate(channelState.getThreadMap(), store),
+      readThreadProgress: () => {
+        return {
+          threadsDone: countCompletedThreadsInMap(channelState.getThreadMap()),
+          threadsTotal: countThreadsInMap(channelState.getThreadMap())
+        };
+      },
       getStatusTopEmojiEntriesForStatusUpdate: (...args) => topEmojiStatusService.getStatusTopEmojiEntriesForStatusUpdate(...args),
       getStatusTopLocationEntries: () => topDisplayConfigService.getStatusTopLocationEntries(),
       getStatusTopReactedEntries: () => topDisplayConfigService.getStatusTopReactedEntries(),
@@ -393,6 +403,12 @@ function createSessionServices(context = {}) {
       topEmojiStatusService,
       readRetryPending,
       readThreadEstimate: () => history.calculateThreadRoughEstimate(threadMapRef(), store),
+      readThreadProgress: () => {
+        return {
+          threadsDone: countCompletedThreadsInMap(threadMapRef()),
+          threadsTotal: countThreadsInMap(threadMapRef())
+        };
+      },
       getReportSummary: () => flow.calculateSummary(channelsReportRef(), { ...scanOptions, ignoredIds: runtimeState.ignoredIds })
     });
 
@@ -447,6 +463,7 @@ function createSessionServices(context = {}) {
       topEmojiStatusService,
       readRetryPending = () => ({}),
       readThreadEstimate = () => ({ estimatedRemaining: 0, estimatedTotal: 0 }),
+      readThreadProgress = () => ({ threadsDone: 0, threadsTotal: 0 }),
       getReportSummary
     } = params;
 
@@ -460,6 +477,7 @@ function createSessionServices(context = {}) {
       } = options;
 
       const threadEstimate = readThreadEstimate();
+      const threadProgress = readThreadProgress();
       const effectiveTopEmojiEntries = Array.isArray(topEmojiEntries)
         ? topEmojiEntries
         : await topEmojiStatusService.getStatusTopEmojiEntriesForStatusUpdate({
@@ -480,9 +498,11 @@ function createSessionServices(context = {}) {
             ? historyBackfillChannelsState.getTotal()
             : channelState.getAllChannels().length,
           queueSize: liveCaptureState.queue.size,
-          liveSentMessages: live.LiveCaptureService.getLivePendingMessageCount(liveCaptureState),
+          liveSentMessages: live.getLivePendingMessageCount(liveCaptureState),
           targetRps: requestPacer.getRequestsPerSecond(),
           ...rateControlService.readRateLimitPressure(),
+          threadsDone: Math.max(0, Number(threadProgress?.threadsDone || 0)),
+          threadsTotal: Math.max(0, Number(threadProgress?.threadsTotal || 0)),
           threadEstimatedRemaining: threadEstimate.estimatedRemaining,
           threadEstimatedTotal: threadEstimate.estimatedTotal,
           topEmojiEntries: effectiveTopEmojiEntries,
@@ -525,7 +545,7 @@ function createSessionServices(context = {}) {
           channelsDone: 0,
           channelsTotal: 0,
           queueSize: liveCaptureState.queue.size,
-          liveSentMessages: live.LiveCaptureService.getLivePendingMessageCount(liveCaptureState),
+          liveSentMessages: live.getLivePendingMessageCount(liveCaptureState),
           targetRps: requestPacer.getRequestsPerSecond(),
           ...rateControlService.readRateLimitPressure(),
           topEmojiEntries: await topEmojiStatusService.getStatusTopEmojiEntriesForStatusUpdate({

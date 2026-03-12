@@ -26,40 +26,7 @@ async function finalizeScanRun(params = {}) {
     runningStats
   } = params;
 
-  const finalReportSummary = {
-    ...summary,
-    totalMessages: Math.max(
-      Number(summary?.totalMessages || 0),
-      Number(runningStats?.historyMessagesScanned || 0) + Number(runningStats?.liveMessagesApplied || 0)
-    ),
-    totalEstimatedBytes: Math.max(
-      Number(summary?.totalEstimatedBytes || 0),
-      Number(runningStats?.totalEstimatedBytes || 0),
-      Number(runningStats?.apiPayloadBytes || 0) +
-        Number(runningStats?.attachmentBytes || 0) +
-        Number(runningStats?.uniqueEmojiAssetBytes || 0)
-    ),
-    attachmentCount: Math.max(Number(summary?.attachmentCount || 0), Number(runningStats?.attachmentCount || 0)),
-    attachmentBytes: Math.max(Number(summary?.attachmentBytes || 0), Number(runningStats?.attachmentBytes || 0)),
-    attachmentImageCount: Math.max(Number(summary?.attachmentImageCount || 0), Number(runningStats?.attachmentImageCount || 0)),
-    attachmentImageBytes: Math.max(Number(summary?.attachmentImageBytes || 0), Number(runningStats?.attachmentImageBytes || 0)),
-    attachmentVideoCount: Math.max(Number(summary?.attachmentVideoCount || 0), Number(runningStats?.attachmentVideoCount || 0)),
-    attachmentVideoBytes: Math.max(Number(summary?.attachmentVideoBytes || 0), Number(runningStats?.attachmentVideoBytes || 0)),
-    attachmentOtherCount: Math.max(Number(summary?.attachmentOtherCount || 0), Number(runningStats?.attachmentOtherCount || 0)),
-    attachmentOtherBytes: Math.max(Number(summary?.attachmentOtherBytes || 0), Number(runningStats?.attachmentOtherBytes || 0)),
-    gifCount: Math.max(Number(summary?.gifCount || 0), Number(runningStats?.gifCount || 0)),
-    gifBytes: Math.max(Number(summary?.gifBytes || 0), Number(runningStats?.gifBytes || 0)),
-    stickerCount: Math.max(Number(summary?.stickerCount || 0), Number(runningStats?.stickerCount || 0)),
-    stickerBytes: Math.max(Number(summary?.stickerBytes || 0), Number(runningStats?.stickerBytes || 0)),
-    emojiCount: Math.max(Number(summary?.emojiCount || 0), Number(runningStats?.emojiCount || 0)),
-    reactionEmojiCount: Math.max(Number(summary?.reactionEmojiCount || 0), Number(runningStats?.reactionEmojiCount || 0)),
-    uniqueEmojiCount: Math.max(Number(summary?.uniqueEmojiCount || 0), Number(runningStats?.uniqueEmojiCount || 0)),
-    uniqueEmojiAssetBytes: Math.max(
-      Number(summary?.uniqueEmojiAssetBytes || summary?.uniqueEmojiBytes || 0),
-      Number(runningStats?.uniqueEmojiAssetBytes || 0)
-    ),
-    apiPayloadBytes: Math.max(Number(summary?.apiPayloadBytes || 0), Number(runningStats?.apiPayloadBytes || 0))
-  };
+  const finalReportSummary = scanOutputService.buildPersistedSummary(summary, runningStats);
 
   if (!getCancellationRequested()) {
     maybeLogConsoleProgress('Finalizing', true);
@@ -127,12 +94,13 @@ async function finalizeScanRun(params = {}) {
     channelsReport
   });
 
+  await persistRuntimeSnapshot({
+    force: true,
+    reportSummary: finalReportSummary
+  });
+
   if (!cancelled) {
     await scanOutputService.writeUpdaterOutput(config.outputPath, updaterOutput);
-    await persistRuntimeSnapshot({
-      force: true,
-      reportSummary: finalReportSummary
-    });
   }
 
   return output;

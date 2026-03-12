@@ -27,6 +27,7 @@ async function runScanPhases(params = {}) {
   } = params;
 
   const {
+    storage,
     live,
     top,
     flow,
@@ -62,6 +63,15 @@ async function runScanPhases(params = {}) {
   if (typeof requestPacerReady === 'function') {
     requestPacerReady(requestPacer);
   }
+
+  const startupBacklogRecords = Array.isArray(config.initialLiveRecords)
+    ? config.initialLiveRecords
+    : [];
+  const throwIfCancelled = () => {
+    if (getCancellationRequested()) {
+      throw new Error('__SCAN_CANCELLED__');
+    }
+  };
 
   const detachRateLimitListener = flow.attachRestRateLimitListener({
     client,
@@ -131,11 +141,9 @@ async function runScanPhases(params = {}) {
       allChannels: scanRunState.channelState.getAllChannels(),
       ignoredIds: runtimeState.ignoredIds,
       onlyChannelId: runtimeState.onlyChannelId,
-      startupBacklogRecords: Array.isArray(config.initialLiveRecords) ? config.initialLiveRecords : []
+      startupBacklogRecords
     });
-    if (getCancellationRequested()) {
-      throw new Error('__SCAN_CANCELLED__');
-    }
+    throwIfCancelled();
 
     const historyPhaseSetup = createHistoryPhaseSetup({
       statusReporter,
@@ -171,17 +179,24 @@ async function runScanPhases(params = {}) {
       globalErrors,
       historyBackfillChannelsTotalState: scanRunState.createHistoryBackfillChannelsTotalState(),
       historyBackfill,
-      startupBacklogRecords: Array.isArray(config.initialLiveRecords) ? config.initialLiveRecords : [],
+      startupBacklogRecords,
+      findLocationSnapshotFallbackBoundary: storage.findLocationSnapshotFallbackBoundary,
       activateBackfillChannel: (channel) =>
         historyPhaseSetup.activateBackfillChannel(channel, runtimeState.consoleProgressLogger, historyBackfill),
-      historyIncrementalStatusService
+      historyIncrementalStatusService,
+      phaseStatusUpdater
     });
     const startupDelta = startupPhaseResult.startupDelta;
     scanRunState.applyStartupPhaseResult(startupPhaseResult);
     scanRunState.resetHistoryBackfillProgress();
-    if (getCancellationRequested()) {
-      throw new Error('__SCAN_CANCELLED__');
-    }
+    await params.persistRuntimeSnapshot({
+      force: true,
+      reportSummary: flow.calculateSummary(scanRunState.channelState.getChannelsReport(), {
+        ...scanOptions,
+        ignoredIds: runtimeState.ignoredIds
+      })
+    });
+    throwIfCancelled();
 
     void historyIncrementalStatusService.maybeUpdateIncrementalStatus(historyBackfill.formatPhase());
     maybeLogConsoleProgress(historyBackfill.formatPhase(), true);
@@ -202,9 +217,7 @@ async function runScanPhases(params = {}) {
       store,
       phaseStatusUpdater
     });
-    if (getCancellationRequested()) {
-      throw new Error('__SCAN_CANCELLED__');
-    }
+    throwIfCancelled();
 
     historyBackfill.stopStatusLoop();
 
@@ -228,10 +241,7 @@ async function runScanPhases(params = {}) {
       channelsReport: scanRunState.channelState.getChannelsReport(),
       phaseStatusUpdater
     });
-
-    if (getCancellationRequested()) {
-      throw new Error('__SCAN_CANCELLED__');
-    }
+    throwIfCancelled();
 
     const catchup = await live.runLiveCatchupPhase({
       liveReportProjectionService,
@@ -254,9 +264,7 @@ async function runScanPhases(params = {}) {
       top,
       topDisplayConfigService
     });
-    if (getCancellationRequested()) {
-      throw new Error('__SCAN_CANCELLED__');
-    }
+    throwIfCancelled();
 
     const summary = flow.calculateSummary(scanRunState.channelState.getChannelsReport(), {
       ...scanOptions,
@@ -267,13 +275,14 @@ async function runScanPhases(params = {}) {
       fs,
       path,
       PermissionsBitField,
-      normalizeAttachmentTotals: stats.StatsAggregationService.normalizeAttachmentTotals,
+      writeJsonAtomic: files.writeJsonAtomic,
+      normalizeAttachmentTotals: stats.normalizeAttachmentTotals,
       getTopEmojis: top.getTopEmojis,
-      getTopPostedLocations: stats.StatsAggregationService.getTopPostedLocations,
-      getTopReactedMessages: stats.StatsAggregationService.getTopReactedMessages
+      getTopPostedLocations: stats.getTopPostedLocations,
+      getTopReactedMessages: stats.getTopReactedMessages
     });
 
-    return await files.finalizeRun({
+    return await files.finalizeScanRun({
       getCancellationRequested,
       maybeLogConsoleProgress,
       startedAtMs,

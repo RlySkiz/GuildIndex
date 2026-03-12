@@ -61,7 +61,7 @@ function createPathMatcher(path) {
   return ({ parts }) => normalized.every((segment, index) => (parts[index + 1] || '').toLowerCase() === segment);
 }
 
-function defineCommand(config) {
+function command(config) {
   const {
     path = [],
     slash,
@@ -69,11 +69,11 @@ function defineCommand(config) {
   } = config || {};
 
   if (!Array.isArray(path) || !path.length) {
-    throw new Error('defineCommand requires a non-empty path array.');
+    throw new Error('command requires a non-empty path array.');
   }
 
   if (typeof execute !== 'function') {
-    throw new Error('defineCommand requires an execute function.');
+    throw new Error('command requires an execute function.');
   }
 
   return {
@@ -84,5 +84,5 @@ function defineCommand(config) {
 }
 
 module.exports = {
-  defineCommand
+  command
 };

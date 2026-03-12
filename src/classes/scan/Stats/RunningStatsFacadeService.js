@@ -20,7 +20,8 @@ function createRunningStatsFacadeService(context = {}) {
     if (!artifactStatsRebuilderService) {
       artifactStatsRebuilderService = createArtifactStatsRebuilder({
         listMessageShardFiles,
-        CUSTOM_EMOJI_SIZE_FALLBACK_BYTES
+        CUSTOM_EMOJI_SIZE_FALLBACK_BYTES,
+        parseCustomEmojiToken
       });
     }
 

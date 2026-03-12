@@ -1,8 +1,8 @@
-const { defineCommand } = require('./define-command');
+const { command } = require('./_command');
 
 // Also add your new command module to src/commands/index.js, or it will not be loaded.
 
-module.exports = defineCommand({
+module.exports = command({
   path: ['set', 'example'],
   slash: {
     group: 'set',

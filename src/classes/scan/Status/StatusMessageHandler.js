@@ -28,6 +28,8 @@ function createStatusMessageHandler(context = {}) {
     messageId: null,
     messageUrl: null,
     lastSentAt: 0,
+    lastContentSentAt: 0,
+    lastHeartbeatSentAt: 0,
     minIntervalMs: Math.max(1000, Number(updateIntervalMs || 5000)),
     updateInFlight: false,
     pendingUpdate: null,
@@ -75,6 +77,7 @@ function createStatusMessageHandler(context = {}) {
           this.messageId = existing.id;
           this.messageUrl = existing.url;
           this.lastSentAt = Date.now();
+          this.lastContentSentAt = this.lastSentAt;
           if (typeof onMessageRefChanged === 'function') {
             await onMessageRefChanged({
               channelId: this.channelId,
@@ -100,6 +103,7 @@ function createStatusMessageHandler(context = {}) {
       this.messageId = message.id;
       this.messageUrl = message.url;
       this.lastSentAt = Date.now();
+      this.lastContentSentAt = this.lastSentAt;
       if (typeof onMessageRefChanged === 'function') {
         await onMessageRefChanged({
           channelId: this.channelId,
@@ -108,14 +112,19 @@ function createStatusMessageHandler(context = {}) {
         });
       }
     },
-    async update(payload, force = false) {
+    async update(payload, force = false, options = {}) {
       if (!this.enabled) return;
 
       const existingPending = this.pendingUpdate;
+      const nextHeartbeat = Boolean(options?.heartbeat);
       this.pendingUpdate = {
         payload,
-        force: Boolean(force || existingPending?.force)
+        force: Boolean(force || existingPending?.force),
+        heartbeat: Boolean(existingPending?.heartbeat) && nextHeartbeat
       };
+      if (!existingPending) {
+        this.pendingUpdate.heartbeat = nextHeartbeat;
+      }
 
       if (this.updateInFlight) {
         return;
@@ -129,13 +138,14 @@ function createStatusMessageHandler(context = {}) {
 
           const nextPayload = nextUpdate.payload;
           const nextForce = Boolean(nextUpdate.force);
+          const nextHeartbeat = Boolean(nextUpdate.heartbeat);
 
           if (!this.messageId) {
             continue;
           }
 
           const now = Date.now();
-          if (!nextForce && now - this.lastSentAt < this.minIntervalMs) {
+          if (!nextForce && !nextHeartbeat && now - this.lastContentSentAt < this.minIntervalMs) {
             continue;
           }
 
@@ -162,6 +172,11 @@ function createStatusMessageHandler(context = {}) {
               scanOptions
             );
             this.lastSentAt = Date.now();
+            if (nextHeartbeat) {
+              this.lastHeartbeatSentAt = this.lastSentAt;
+            } else {
+              this.lastContentSentAt = this.lastSentAt;
+            }
           } catch (error) {
             if (error?.message === '__SCAN_CANCELLED__') {
               continue;
@@ -194,6 +209,11 @@ function createStatusMessageHandler(context = {}) {
               this.messageId = replacement.id;
               this.messageUrl = replacement.url;
               this.lastSentAt = Date.now();
+              if (nextHeartbeat) {
+                this.lastHeartbeatSentAt = this.lastSentAt;
+              } else {
+                this.lastContentSentAt = this.lastSentAt;
+              }
 
               if (typeof onMessageRefChanged === 'function') {
                 await onMessageRefChanged({

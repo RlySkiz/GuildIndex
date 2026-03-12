@@ -36,7 +36,6 @@ async function createScanExecutionContext(config = {}, deps = {}) {
     appVersion: config.appVersion,
     snapshotIntervalMs: config.checkpointSnapshotIntervalMs,
     maxSnapshots: config.checkpointSnapshotKeep,
-    snapshotDir: config.snapshotPath,
     enableSnapshots: true
   });
   store.markRunStarted();
@@ -58,8 +57,8 @@ async function createScanExecutionContext(config = {}, deps = {}) {
   process.once('SIGINT', handleSignal);
   process.once('SIGTERM', handleSignal);
 
-  const getCancellationRequested = () => cancellationRequested;
-  const getCancelled = () => cancelled;
+  const getCancellationRequested = () => shouldCancelScan();
+  const getCancelled = () => cancelled || externalCancelCheck();
   const markCancellationRequested = () => {
     cancellationRequested = true;
     cancelled = true;

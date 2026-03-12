@@ -15,10 +15,12 @@ function createLifecycleService(context = {}) {
     scheduleMessageDeletion,
     markIdleStatusDirty,
     updateIdleStatusMessage,
+    buildIdleStatusContent,
     recordObservedLiveRecord,
     getSlashCommandName,
     getActiveScanPromise,
     setActiveScanPromise,
+    setActiveScanStore,
     getCancelRequested,
     setCancelRequested,
     getCancelRequestedByUserId,
@@ -62,6 +64,100 @@ function createLifecycleService(context = {}) {
     }
   };
 
+  const buildDiscordMessageUrl = (channelId, messageId) => {
+    const normalizedChannelId = String(channelId || '').trim();
+    const normalizedMessageId = String(messageId || '').trim();
+    if (!normalizedChannelId || !normalizedMessageId) {
+      return null;
+    }
+    return `https://discord.com/channels/${config.guildId}/${normalizedChannelId}/${normalizedMessageId}`;
+  };
+
+  const formatUpdaterTargetText = (statusMessageRef, fallbackChannelId) => {
+    const channelId = String(statusMessageRef?.channelId || fallbackChannelId || '').trim();
+    const messageId = String(statusMessageRef?.messageId || '').trim();
+    const messageUrl = String(
+      statusMessageRef?.messageUrl ||
+      buildDiscordMessageUrl(channelId, messageId) ||
+      ''
+    ).trim();
+    if (messageUrl) {
+      return messageUrl;
+    }
+    if (channelId) {
+      return `<#${channelId}>`;
+    }
+    return 'updater unavailable';
+  };
+
+  const ensureUpdaterMessageNearBottom = async (effectiveStatusChannelId, activeSingleChannelMode) => {
+    try {
+      const scopedStatus = await controlStore.getScopedStatusMessage(Boolean(activeSingleChannelMode));
+      const targetChannelId = String(scopedStatus?.channelId || effectiveStatusChannelId || '').trim();
+      const targetMessageId = String(scopedStatus?.messageId || '').trim();
+      if (!targetChannelId) {
+        return null;
+      }
+
+      const channel = await client.channels.fetch(targetChannelId);
+      if (!channel?.isTextBased?.()) {
+        return null;
+      }
+
+      if (!targetMessageId) {
+        return {
+          channelId: targetChannelId,
+          messageId: null,
+          messageUrl: null
+        };
+      }
+
+      const newestMessages = await channel.messages.fetch({ limit: 5 });
+      if (newestMessages?.has?.(targetMessageId)) {
+        return {
+          channelId: targetChannelId,
+          messageId: targetMessageId,
+          messageUrl: buildDiscordMessageUrl(targetChannelId, targetMessageId)
+        };
+      }
+
+      let existingMessage = null;
+      try {
+        existingMessage = await channel.messages.fetch(targetMessageId);
+      } catch {
+      }
+
+      const replacementContent = String(existingMessage?.content || '').trim() || await buildIdleStatusContent();
+      if (!String(replacementContent || '').trim()) {
+        return {
+          channelId: targetChannelId,
+          messageId: targetMessageId,
+          messageUrl: buildDiscordMessageUrl(targetChannelId, targetMessageId)
+        };
+      }
+
+      const replacement = await channel.send({ content: replacementContent });
+      try {
+        if (existingMessage) {
+          await existingMessage.delete();
+        }
+      } catch {
+      }
+
+      const replacementRef = {
+        channelId: targetChannelId,
+        messageId: replacement.id,
+        messageUrl: replacement.url
+      };
+      await controlStore.setStatusMessage(replacementRef, {
+        scope: activeSingleChannelMode ? 'single' : 'full'
+      });
+      return replacementRef;
+    } catch {
+      return null;
+    }
+  };
+
   const patchPreScanStatusPhase = async (effectiveStatusChannelId, activeSingleChannelMode, phaseText) => {
     try {
       const scopedStatus = await controlStore.getScopedStatusMessage(Boolean(activeSingleChannelMode));
@@ -77,28 +173,18 @@ function createLifecycleService(context = {}) {
       }
 
       const messageRef = await channel.messages.fetch(targetMessageId);
-      const oldContent = String(messageRef?.content || '').trim();
-      if (!oldContent) {
+      const nextContent = await buildIdleStatusContent({
+        phaseOverride: String(phaseText || '').trim() || 'Initializing',
+        channelsDoneOverride: 0,
+        channelsTotalOverride: null,
+        threadsDoneOverride: 0,
+        threadsTotalOverride: 0,
+        suppressScanRateOverride: true,
+        targetRpsOverride: null,
+        rateLimitPressurePctOverride: null
+      });
+      if (!String(nextContent || '').trim()) {
         return;
-      }
-
-      const nextPhaseLine = `**Phase:** ${String(phaseText || '').trim() || 'Initializing'}`;
-      let nextContent = oldContent;
-      if (/\*\*Phase:\*\*.*$/m.test(nextContent)) {
-        nextContent = nextContent.replace(/\*\*Phase:\*\*.*$/m, nextPhaseLine);
-      } else {
-        const lines = nextContent.split('\n');
-        lines.splice(1, 0, nextPhaseLine);
-        nextContent = lines.join('\n');
-      }
-
-      if (String(phaseText || '').trim() === 'Initializing - Resolving startup backlog') {
-        const nextProgressLine = '**Progress:** Channels (0/?)';
-        if (/\*\*Progress:\*\*.*$/m.test(nextContent)) {
-          nextContent = nextContent.replace(/\*\*Progress:\*\*.*$/m, nextProgressLine);
-        } else {
-          nextContent = `${nextContent}\n${nextProgressLine}`;
-        }
       }
 
       await messageRef.edit({ content: nextContent });
@@ -149,12 +235,14 @@ function createLifecycleService(context = {}) {
     const configuredUpdateChannelId = controlStore.getStatusChannelId();
     const effectiveStatusChannelId = configuredUpdateChannelId || message.channelId;
     const activeSingleChannelMode = String(getActiveSingleChannelModeChannelId() || '').trim() || null;
+    const updaterMessageRef = await ensureUpdaterMessageNearBottom(effectiveStatusChannelId, activeSingleChannelMode);
+    const updaterTargetText = formatUpdaterTargetText(updaterMessageRef, effectiveStatusChannelId);
     const { startedByMention, stopMessageFor, logStopCompletion, sendFinalSummary: sendSummary } =
       createStopHelpers(message, effectiveStatusChannelId);
 
     const initialStartedReply = await message.reply(
       `Scan started. Preparing startup backlog. ` +
-      `Updater channel: ${effectiveStatusChannelId}. ` +
+      `Updater: ${updaterTargetText}. ` +
       `${activeSingleChannelMode ? `Single-channel mode: ${activeSingleChannelMode}. ` : ''}` +
       `Use \`${getSlashCommandName()} stop\` to request stop.`
     );
@@ -177,10 +265,14 @@ function createLifecycleService(context = {}) {
         const initialLiveApproximate = initialLiveMessageCount > 0 && Number(resolvedBacklog.unresolvedCount || 0) > 0;
 
         const mergedIgnored = [...getActiveIgnoredIds()];
+        const resolvedUpdaterStatus =
+          await controlStore.getScopedStatusMessage(Boolean(activeSingleChannelMode)) ||
+          updaterMessageRef;
+        const resolvedUpdaterTargetText = formatUpdaterTargetText(resolvedUpdaterStatus, effectiveStatusChannelId);
         const startedReply = await message.reply(
           `Startup backlog resolved. Ignored channels loaded: ${mergedIgnored.length}. Live backlog loaded: ${initialLiveRecords.length}. ` +
           `(messages: ${initialLiveMessageCount}${initialLiveApproximate ? '+' : ''}). ` +
-          `Updater channel: ${effectiveStatusChannelId}. ` +
+          `Updater: ${resolvedUpdaterTargetText}. ` +
           `${activeSingleChannelMode ? `Single-channel mode: ${activeSingleChannelMode}. ` : ''}` +
           `Use \`${getSlashCommandName()} stop\` to request stop.`
         );
@@ -192,8 +284,12 @@ function createLifecycleService(context = {}) {
           statusUpdateIntervalMs: getRuntimeStatusUpdateIntervalMs(),
           statusChannelId: effectiveStatusChannelId,
           client,
+          onScanStoreReady: (scanStore) => {
+            if (typeof setActiveScanStore === 'function') {
+              setActiveScanStore(scanStore || null);
+            }
+          },
           shouldCancel: () => getCancelRequested(),
-          enableInternalRateCommand: false,
           onRequestPacerReady: (pacer) => {
             setActiveRequestPacer(pacer);
           },
@@ -278,6 +374,9 @@ function createLifecycleService(context = {}) {
           logStopCompletion(stopRequesterBeforeReset, 'finalized');
         }
         setActiveScanPromise(null);
+        if (typeof setActiveScanStore === 'function') {
+          setActiveScanStore(null);
+        }
         setCancelRequested(false);
         setCancelRequestedByUserId(null);
         setActiveRequestPacer(null);

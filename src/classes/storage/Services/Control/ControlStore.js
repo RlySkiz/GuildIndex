@@ -1,5 +1,3 @@
-const fs = require('fs/promises');
-const path = require('path');
 const { Helper } = require('../../../../util/Helper');
 const {
   defaultControlState,
@@ -46,9 +44,9 @@ class ControlStore {
       throw new Error('ControlStore requires settingsPath.');
     }
 
-    await fs.mkdir(path.dirname(this.settingsPath), { recursive: true });
+    await Helper.ensureParentDirectory(this.settingsPath);
     if (this.channelUpdatesPath) {
-      await fs.mkdir(path.dirname(this.channelUpdatesPath), { recursive: true });
+      await Helper.ensureParentDirectory(this.channelUpdatesPath);
     }
 
     const primarySettings = await this.#readJson(this.settingsPath);
@@ -68,13 +66,7 @@ class ControlStore {
     if (!target) {
       return null;
     }
-
-    try {
-      const raw = await fs.readFile(target, 'utf8');
-      return JSON.parse(raw);
-    } catch {
-      return null;
-    }
+    return Helper.readJsonIfExists(target);
   }
 
   getState() {

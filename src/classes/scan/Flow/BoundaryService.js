@@ -90,14 +90,54 @@ function recordRunBoundaryNewestCandidate(boundary = [], message = null, limit =
   ];
 }
 
-function hasStoredBoundaryForCheckpoint(checkpoint = {}) {
-  if (!checkpoint || typeof checkpoint !== 'object') {
-    return false;
+function recordLastScannedCandidate(lastScanned = [], message = null, limit = 10) {
+  if (!message?.id) {
+    return Array.isArray(lastScanned) ? lastScanned : [];
   }
-  const first10 = Array.isArray(checkpoint.first10MessageIds)
+
+  const normalizedLimit = Math.max(1, Math.floor(Number(limit || 10)));
+  const nextId = String(message.id || '').trim();
+  if (!nextId) {
+    return Array.isArray(lastScanned) ? lastScanned : [];
+  }
+
+  const output = [
+    ...(Array.isArray(lastScanned) ? lastScanned.map((id) => String(id || '').trim()).filter(Boolean) : []),
+    nextId
+  ];
+  return output.slice(-normalizedLimit);
+}
+
+function hasStoredBoundaryForCheckpoint(checkpoint = {}) {
+  return getStoredHeadBoundaryIds(checkpoint).length > 0;
+}
+
+function getStoredHeadBoundaryIds(checkpoint = {}) {
+  if (!checkpoint || typeof checkpoint !== 'object') {
+    return [];
+  }
+
+  return Array.isArray(checkpoint.first10MessageIds)
     ? checkpoint.first10MessageIds.map((id) => String(id || '').trim()).filter(Boolean)
     : [];
-  return first10.length > 0;
+}
+
+function currentHeadMatchesStoredBoundary(location = {}, checkpoint = {}) {
+  const currentHeadId = String(location?.lastMessageId || '').trim();
+  if (!currentHeadId) {
+    return false;
+  }
+
+  return getStoredHeadBoundaryIds(checkpoint).includes(currentHeadId);
+}
+
+function resolveCheckpointHeadBoundaryAnchorId(checkpoint = {}) {
+  const first10 = getStoredHeadBoundaryIds(checkpoint);
+  if (first10.length > 0) {
+    return first10[0];
+  }
+
+  return String(checkpoint?.newestSeenId || '').trim();
 }
 
 function resolveCheckpointNewestSeenId(checkpoint = {}) {
@@ -105,9 +145,7 @@ function resolveCheckpointNewestSeenId(checkpoint = {}) {
   if (newestSeenId) {
     return newestSeenId;
   }
-  const first10 = Array.isArray(checkpoint?.first10MessageIds)
-    ? checkpoint.first10MessageIds.map((id) => String(id || '').trim()).filter(Boolean)
-    : [];
+  const first10 = getStoredHeadBoundaryIds(checkpoint);
   return first10.length > 0 ? first10[0] : '';
 }
 
@@ -136,7 +174,11 @@ module.exports = {
   recordDeltaBoundaryNewestCandidate,
   recordFirstBoundaryCandidate,
   recordRunBoundaryNewestCandidate,
+  recordLastScannedCandidate,
   hasStoredBoundaryForCheckpoint,
+  getStoredHeadBoundaryIds,
+  currentHeadMatchesStoredBoundary,
+  resolveCheckpointHeadBoundaryAnchorId,
   resolveCheckpointNewestSeenId,
   buildFixedDeletionSweepThreshold
 };

@@ -1,11 +1,14 @@
 const { createService } = require('./Reset/Service');
 
 class Reset {
-  createService(context = {}) {
-    return createService(context);
+  constructor() {
+    this.createService = createService;
   }
 }
 
+const reset = new Reset();
+
 module.exports = {
-  Reset
+  Reset,
+  ...reset
 };

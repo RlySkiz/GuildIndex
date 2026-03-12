@@ -4,11 +4,13 @@ const logger = new DebugLogger({ scope: 'scan/channel' });
 
 async function scanChannel(channel, threadMap, requestPacer, options = {}, deps = {}) {
   const {
+    recoverCheckpointForLocation,
     requiresFullHistoryBackfill,
     isMessageContainerChannel,
     loadFirstBoundaryForLocation,
     fetchAllMessages,
     recordFirstBoundaryCandidate,
+    recordLastScannedCandidate,
     estimateMessageSize,
     snowflakeToBigInt,
     queueReadStateRecord,
@@ -24,11 +26,20 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
   const store = options.store;
   const shouldCancel = options.shouldCancel;
   const shouldSkipLocation = options.shouldSkipLocation;
-  const checkpoint = store.getCheckpoint(channel.id) || {};
+  const rawCheckpoint = store.getCheckpoint(channel.id) || {};
+  const checkpoint = typeof recoverCheckpointForLocation === 'function'
+    ? await recoverCheckpointForLocation(store, rawCheckpoint, {
+      channelId: channel.id,
+      parentId: null
+    })
+    : rawCheckpoint;
   const needsFullHistory = requiresFullHistoryBackfill(checkpoint);
   let messageCount = Number(checkpoint.messageCount || 0);
   let estimatedBytes = Number(checkpoint.estimatedBytes || 0);
   let newestSeenId = checkpoint.newestSeenId || null;
+  let last10ScannedIds = Array.isArray(checkpoint.last10ScannedIds)
+    ? checkpoint.last10ScannedIds.map((id) => String(id || '').trim()).filter(Boolean).slice(-10)
+    : [];
   let scannedDeltaCount = 0;
   let scannedDeltaBytes = 0;
   let scannedDeltaNewestSeenId = null;
@@ -46,7 +57,7 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
     });
     const previousFirst10 = previousFirstEntries.map((entry) => String(entry?.id || '')).filter(Boolean);
     let foundPrevious = false;
-    let scannedMessages = [];
+    let scannedMessagesCount = 0;
     let firstBoundaryCandidates = [];
     let inferredDeletedCount = 0;
     const boundaryDeletedIds = new Set();
@@ -64,8 +75,9 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
           shouldCancel,
           onMessageScanned: (msg) => {
             try {
-              scannedMessages.push(msg.id);
+              scannedMessagesCount += 1;
               firstBoundaryCandidates = recordFirstBoundaryCandidate(firstBoundaryCandidates, msg, 10);
+              last10ScannedIds = recordLastScannedCandidate(last10ScannedIds, msg, 10);
               scannedDeltaCount += 1;
               scannedDeltaBytes += estimateMessageSize(msg, { includeContent: options.includeContent });
               const msgId = String(msg?.id || '').trim();
@@ -107,7 +119,8 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
             needsRetry: false,
             lastError: null,
             resumeBeforeId: fetchResult.lastCursor || startBeforeId || null,
-            deletedSweepCount: 0
+            deletedSweepCount: 0,
+            last10ScannedIds
           });
 
           queueReadStateRecord(store, {
@@ -130,7 +143,8 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
           needsRetry: false,
           lastError: null,
           resumeBeforeId: fetchResult.exhausted ? null : (fetchResult.lastCursor || null),
-          deletedSweepCount: 0
+          deletedSweepCount: 0,
+          last10ScannedIds
         });
 
         queueReadStateRecord(store, {
@@ -154,8 +168,9 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
           const ordered = sortSnowflakesAscending([...batch.values()]);
           for (const message of ordered) {
             if (typeof shouldCancel === 'function' && shouldCancel()) throw new Error('__SCAN_CANCELLED__');
-            scannedMessages.push(message.id);
+            scannedMessagesCount += 1;
             firstBoundaryCandidates = recordFirstBoundaryCandidate(firstBoundaryCandidates, message, 10);
+            last10ScannedIds = recordLastScannedCandidate(last10ScannedIds, message, 10);
             scannedDeltaCount += 1;
             scannedDeltaBytes += estimateMessageSize(message, { includeContent: options.includeContent });
             const messageId = String(message?.id || '').trim();
@@ -223,7 +238,7 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
       try {
         if (typeof options.onPostScanGapClosed === 'function') {
           const scanState = {
-            summary: { totalMessages: messageCount + scannedMessages.length },
+            summary: { totalMessages: messageCount + scannedMessagesCount },
             channels: []
           };
           await options.onPostScanGapClosed(scanState);
@@ -260,7 +275,8 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
                   needsRetry: false,
                   lastError: null,
                   resumeBeforeId: resumeBeforeId || continuationResumeBeforeId || null,
-                  deletedSweepCount: deletedCount
+                  deletedSweepCount: deletedCount,
+                  last10ScannedIds
                 });
                 queueReadStateRecord(store, {
                   locationId: channel.id,
@@ -272,6 +288,7 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
               onMessageScanned: (msg) => {
                 continuationCount += 1;
                 continuationBytes += estimateMessageSize(msg, { includeContent: options.includeContent });
+                last10ScannedIds = recordLastScannedCandidate(last10ScannedIds, msg, 10);
                 if (typeof options.onMessageScanned === 'function') {
                   options.onMessageScanned(msg);
                 }
@@ -296,7 +313,8 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
             needsRetry: false,
             lastError: null,
             resumeBeforeId: continuationResumeBeforeId,
-            deletedSweepCount: deletedCount
+            deletedSweepCount: deletedCount,
+            last10ScannedIds
           });
           queueReadStateRecord(store, {
             locationId: channel.id,
@@ -321,7 +339,8 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
         lastError: error.message,
         messageCount,
         estimatedBytes,
-        newestSeenId
+        newestSeenId,
+        last10ScannedIds
       });
       queueReadStateRecord(store, {
         locationId: channel.id,
@@ -344,15 +363,21 @@ async function scanChannel(channel, threadMap, requestPacer, options = {}, deps 
       store
     );
 
-    const threadScanPlan = sortedThreads.reduce((acc, thread) => {
-      const checkpoint = store.getCheckpoint(thread.id) || {};
-      if (requiresFullHistoryBackfill(checkpoint)) {
-        acc.full += 1;
+    const threadScanPlan = { full: 0, resumeOrAlreadyComplete: 0 };
+    for (const thread of sortedThreads) {
+      const rawThreadCheckpoint = store.getCheckpoint(thread.id) || {};
+      const threadCheckpoint = typeof recoverCheckpointForLocation === 'function'
+        ? await recoverCheckpointForLocation(store, rawThreadCheckpoint, {
+          channelId: thread.id,
+          parentId: thread.parentId || null
+        })
+        : rawThreadCheckpoint;
+      if (requiresFullHistoryBackfill(threadCheckpoint)) {
+        threadScanPlan.full += 1;
       } else {
-        acc.resumeOrAlreadyComplete += 1;
+        threadScanPlan.resumeOrAlreadyComplete += 1;
       }
-      return acc;
-    }, { full: 0, resumeOrAlreadyComplete: 0 });
+    }
 
     if (sortedThreads.length > 0) {
       logger.info(

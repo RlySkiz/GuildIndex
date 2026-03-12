@@ -1,5 +1,5 @@
 const fs = require('fs/promises');
-const path = require('path');
+const { Helper } = require('../../../../util/Helper');
 const {
   normalizeId,
   resolveMessageShardFile,
@@ -41,7 +41,7 @@ async function appendRecordsToShards(messagesRootPath, records = []) {
   }
 
   for (const [filePath, lines] of byFile.entries()) {
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await Helper.ensureParentDirectory(filePath);
     await fs.appendFile(filePath, `${lines.join('\n')}\n`, 'utf8');
   }
 }

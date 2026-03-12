@@ -1,3 +1,5 @@
+const { createEmojiAssetSizeMap } = require('../../storage/Services/Persistent/RuntimeStateService');
+
 function createRuntimeBootstrapService(context = {}) {
   const {
     createRunningStats,
@@ -56,18 +58,8 @@ function createRuntimeBootstrapService(context = {}) {
     const persistedEmojiSyncAtStart = typeof store.getEmojiSyncState === 'function'
       ? (store.getEmojiSyncState() || {})
       : (store.getState()?.emojiSync || {});
-    const initialEmojiAssetSizePairs = Array.isArray(persistedEmojiSyncAtStart?.emojiAssetSizePairs)
-      ? persistedEmojiSyncAtStart.emojiAssetSizePairs
-      : [];
-    for (const pair of initialEmojiAssetSizePairs) {
-      if (!Array.isArray(pair) || pair.length < 2) {
-        continue;
-      }
-      const emojiId = String(pair[0] || '').trim();
-      const sizeBytes = Math.max(0, Number(pair[1] || 0));
-      if (!emojiId || !Number.isFinite(sizeBytes) || sizeBytes <= 0) {
-        continue;
-      }
+    const initialEmojiAssetSizeById = createEmojiAssetSizeMap(persistedEmojiSyncAtStart);
+    for (const [emojiId, sizeBytes] of initialEmojiAssetSizeById.entries()) {
       runningStats.customEmojiAssetSizeById.set(emojiId, sizeBytes);
     }
     if (runningStats.uniqueEmojiRefCounts.size > 0) {

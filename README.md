@@ -88,7 +88,7 @@ Or just copy + rename it.
 ```bash
 npm start
 ```
-6. Use `/scan set updater-channel <channelId>` to decide in which channel it should post status messages.
+6. Use `/scan set channel channel:<channel>` to decide in which channel it should post status messages.
 7. Run the scan via `/scan run`.
 
 ## Console Commands
@@ -109,6 +109,11 @@ With options:
 - set
 - top
 - reset
+
+Examples:
+- `/scan top least_used_emoji`
+- `/scan top least_used_emoji days:30`
+- `/scan data emoji`
 
 (`/scan reset database` in case there are problems with data aquisition after a run stop/finish or process shutdown)
 
@@ -142,7 +147,20 @@ Per guild, output will be stored in:
 - `guilds/<guildId>/scan/emoji.json`
 - `guilds/<guildId>/scan/top/{emoji,channel,react}.json`
 - `guilds/<guildId>/scan/messages/**/msg.jsonl`
-- `guilds/<guildId>/scan/snapshot/*`
+- `guilds/<guildId>/scan/messages/**/snapshot.json`
+
+On-demand export data will be stored in:
+
+- `output/<guildId>/emoji_counts.csv`
+- `output/<guildId>/emoji_by_date.csv`
+- `output/<guildId>/emoji_frequency.csv`
+- `output/<guildId>/emoji_sorted_by_date.csv`
+- `output/<guildId>/emoji_sorted_by_date_accumulative.csv`
+- `output/<guildId>/emoji/*`
+
+Project runtime marker:
+
+- `processId` -> active bot process marker while the bot is running
 
 ## Notes
 

@@ -1,3 +1,7 @@
+const {
+  collectChannelUpdateBoundaryIds
+} = require('../../storage/Services/Control/StateService');
+
 function createLiveCaptureState(guildId, options = {}) {
   const initialRecords = Array.isArray(options.initialRecords) ? options.initialRecords : [];
   const queue = new Map();
@@ -16,15 +20,7 @@ function createLiveCaptureState(guildId, options = {}) {
     }
 
     const totalNewMessages = Math.max(0, Number(record?.totalNewMessages || 0));
-    const boundaryIds = [...new Set([
-      ...(Array.isArray(record?.lastMessageIds)
-        ? record.lastMessageIds.map((id) => String(id || '').trim()).filter(Boolean)
-        : []),
-      ...(Array.isArray(record?.newestMessageIds)
-        ? record.newestMessageIds.map((id) => String(id || '').trim()).filter(Boolean)
-        : []),
-      ...([String(record?.lastMessageId || '').trim()].filter(Boolean))
-    ])];
+    const boundaryIds = collectChannelUpdateBoundaryIds(record);
     if (boundaryIds.length) {
       uncertaintyBoundaryByLocation.set(locationId, new Set(boundaryIds));
       uncertaintyLocationIds.add(locationId);

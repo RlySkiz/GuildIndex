@@ -8,7 +8,15 @@ const runtimeBootstrap = require('./Stats/RuntimeBootstrapService');
 class Stats {
   constructor() {
     this.StatsAggregationService = StatsAggregationService;
-    Object.assign(this, artifactRebuilder, hydrator, runtimeSnapshot, runningStatsFacade, runtimeBootstrap);
+    Object.assign(
+      this,
+      StatsAggregationService,
+      artifactRebuilder,
+      hydrator,
+      runtimeSnapshot,
+      runningStatsFacade,
+      runtimeBootstrap
+    );
   }
 }
 

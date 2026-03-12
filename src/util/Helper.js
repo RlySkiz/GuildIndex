@@ -1,6 +1,6 @@
 const fs = require('fs/promises');
 const path = require('path');
-const { ChannelType } = require('discord.js');
+const { ChannelType, PermissionsBitField } = require('discord.js');
 
 const DISCORD_EPOCH_MS = 1420070400000n;
 
@@ -45,10 +45,55 @@ class Helper {
   static async readJsonIfExists(filePath) {
     try {
       const raw = await fs.readFile(filePath, 'utf8');
-      return JSON.parse(raw);
+      return Helper.parseJsonIfPossible(raw, null);
     } catch {
       return null;
     }
+  }
+
+  static async readFileIfExists(filePath, encoding = 'utf8') {
+    try {
+      return await fs.readFile(filePath, encoding);
+    } catch {
+      return null;
+    }
+  }
+
+  static async readJsonLinesIfExists(filePath) {
+    try {
+      const raw = await fs.readFile(filePath, 'utf8');
+      return raw
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => Helper.parseJsonIfPossible(line, null))
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  static parseJsonIfPossible(raw, fallback = null) {
+    try {
+      return JSON.parse(String(raw || ''));
+    } catch {
+      return fallback;
+    }
+  }
+
+  static async ensureDirectory(dirPath) {
+    const normalized = String(dirPath || '').trim();
+    if (!normalized) {
+      return;
+    }
+    await fs.mkdir(normalized, { recursive: true });
+  }
+
+  static async ensureParentDirectory(filePath) {
+    const normalized = String(filePath || '').trim();
+    if (!normalized) {
+      return;
+    }
+    await Helper.ensureDirectory(path.dirname(normalized));
   }
 
   static async writeJsonAtomic(filePath, payload) {
@@ -57,7 +102,7 @@ class Helper {
       return;
     }
 
-    await fs.mkdir(path.dirname(normalized), { recursive: true });
+    await Helper.ensureParentDirectory(normalized);
     const tempPath = `${normalized}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
     const body = typeof payload === 'string'
       ? payload
@@ -69,9 +114,52 @@ class Helper {
       if (error?.code !== 'ENOENT') {
         throw error;
       }
-      await fs.mkdir(path.dirname(normalized), { recursive: true });
+      await Helper.ensureParentDirectory(normalized);
       await fs.rename(tempPath, normalized);
     }
+  }
+
+  static async getFileSize(targetPath) {
+    if (!targetPath) {
+      return 0;
+    }
+
+    let stat;
+    try {
+      stat = await fs.stat(targetPath);
+    } catch {
+      return 0;
+    }
+
+    if (stat.isFile()) {
+      return Math.max(0, Number(stat.size || 0));
+    }
+
+    if (!stat.isDirectory()) {
+      return 0;
+    }
+
+    let entries;
+    try {
+      entries = await fs.readdir(targetPath, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+
+    let total = 0;
+    for (const entry of entries) {
+      const childPath = path.join(targetPath, entry.name);
+      try {
+        total += await Helper.getFileSize(childPath);
+      } catch {
+      }
+    }
+
+    return total;
+  }
+
+  static async calculateDirectorySizeBytes(targetPath) {
+    return Helper.getFileSize(targetPath);
   }
 
   static snowflakeToBigInt(value) {
@@ -156,6 +244,31 @@ class Helper {
 
     const ms = Date.parse(String(value));
     return Number.isFinite(ms) ? ms : null;
+  }
+
+  static getMissingReadPermissions(channel, botMember) {
+    if (!channel || !botMember?.id || !channel.permissionsFor) {
+      return ['unknown'];
+    }
+
+    const perms = channel.permissionsFor(botMember.id);
+    if (!perms) {
+      return ['unknown'];
+    }
+
+    const checks = [
+      { name: 'ViewChannel', flag: PermissionsBitField.Flags.ViewChannel },
+      { name: 'ReadMessageHistory', flag: PermissionsBitField.Flags.ReadMessageHistory }
+    ];
+
+    const missing = [];
+    for (const check of checks) {
+      if (!perms.has(check.flag)) {
+        missing.push(check.name);
+      }
+    }
+
+    return missing;
   }
 
   static isValidSnowflake(value) {

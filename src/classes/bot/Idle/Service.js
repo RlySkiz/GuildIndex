@@ -2,6 +2,10 @@ const fs = require('fs/promises');
 const path = require('path');
 const { Helper } = require('../../../util/Helper');
 const { DebugLogger } = require('../../../util/DebugLogger');
+const {
+  mergePersistedSummaryFields,
+  repairPersistedUpdaterOutput
+} = require('../../scan/Files/OutputService');
 
 const logger = new DebugLogger({ scope: 'bot/idle' });
 
@@ -11,6 +15,7 @@ function createService(context = {}) {
     client,
     controlStore,
     buildStatusContent,
+    mergeStatusDisplayStats,
     runIdleEmojiSyncMaintenance,
     readScanState,
     readRecentStoredMessageRecords,
@@ -45,6 +50,9 @@ function createService(context = {}) {
   let idleStatusLastUpdatedAt = 0;
   let idleStatsRecheckPromise = null;
   let idleStatsRecheckDone = false;
+  let idleStartupCatchupPromise = null;
+  let idleEmojiSyncPromise = null;
+  let idleStatusUpdatePromise = null;
   const enableIdleStatusAutoUpdates = Boolean(config.idleStatusAutoUpdates);
 
   const idleStatusCache = {
@@ -107,8 +115,10 @@ function createService(context = {}) {
         return idleStatusCache;
       }
 
-      const raw = await fs.readFile(config.outputPath, 'utf8');
-      const parsed = JSON.parse(raw);
+      const parsed = await Helper.readJsonIfExists(config.outputPath);
+      if (!parsed || typeof parsed !== 'object') {
+        return idleStatusCache;
+      }
       const runtimeHistoryMessages = Math.max(
         0,
         Number(parsed?.runtime?.stats?.historyMessagesScanned || 0)
@@ -124,8 +134,8 @@ function createService(context = {}) {
       );
       let guildName = String(parsed?.guild?.name || client.user?.username || 'Unknown Guild');
       const scanStartedAtMs = Date.parse(String(parsed?.metadata?.scannedStartedAt || '')) || 0;
-      const scanFinishedAtMs = Date.parse(String(parsed?.metadata?.scannedFinishedAt || '')) || Date.now();
-      const idleStartedAtMs = scanFinishedAtMs;
+      const scanFinishedAtMs = Date.parse(String(parsed?.metadata?.scannedFinishedAt || '')) || scanStartedAtMs || 0;
+      const idleStartedAtMs = scanFinishedAtMs || scanStartedAtMs || 0;
       let guildCreatedAtMs = Date.parse(String(parsed?.guild?.created || '')) || 0;
 
       if (guildCreatedAtMs <= 0 || !parsed?.guild?.name) {
@@ -198,42 +208,8 @@ function createService(context = {}) {
             idleStatusCache.reportMtimeMs = 0;
             const next = await Helper.readJsonIfExists(config.outputPath);
             if (next && typeof next === 'object') {
-              next.summary = next.summary || {};
-              next.summary.totalMessages = Math.max(
-                Number(next.summary.totalMessages || 0),
-                Number(localStats.totalMessages || 0)
-              );
-              next.summary.attachmentCount = Number(localStats.attachmentCount || 0);
-              next.summary.attachmentBytes = Number(localStats.attachmentBytes || 0);
-              next.summary.attachmentImageCount = Number(localStats.attachmentImageCount || 0);
-              next.summary.attachmentImageBytes = Number(localStats.attachmentImageBytes || 0);
-              next.summary.attachmentVideoCount = Number(localStats.attachmentVideoCount || 0);
-              next.summary.attachmentVideoBytes = Number(localStats.attachmentVideoBytes || 0);
-              next.summary.attachmentOtherCount = Number(localStats.attachmentOtherCount || 0);
-              next.summary.attachmentOtherBytes = Number(localStats.attachmentOtherBytes || 0);
-              next.summary.gifCount = Number(localStats.gifCount || 0);
-              next.summary.gifBytes = Number(localStats.gifBytes || 0);
-              next.summary.stickerCount = Number(localStats.stickerCount || 0);
-              next.summary.stickerBytes = Number(localStats.stickerBytes || 0);
-              next.summary.emojiCount = Number(localStats.emojiCount || 0);
-              next.summary.reactionEmojiCount = Number(localStats.reactionEmojiCount || 0);
-              next.summary.apiPayloadBytes = Number(localStats.apiPayloadBytes || 0);
-              next.summary.uniqueEmojiCount = Math.max(
-                Number(next.summary.uniqueEmojiCount || 0),
-                Number(localStats.uniqueEmojiCount || 0)
-              );
-              next.summary.uniqueEmojiAssetBytes = Math.max(
-                Number(next.summary.uniqueEmojiAssetBytes || next.summary.uniqueEmojiBytes || 0),
-                Number(localStats.uniqueEmojiAssetBytes || 0)
-              );
-              next.summary.totalEstimatedBytes = Math.max(
-                Number(next.summary.totalEstimatedBytes || 0),
-                Number(localStats.totalEstimatedBytes || 0),
-                Number(localStats.apiPayloadBytes || 0) +
-                  Number(localStats.attachmentBytes || 0) +
-                  Number(localStats.uniqueEmojiAssetBytes || 0)
-              );
-              await Helper.writeJsonAtomic(config.outputPath, next);
+              const repaired = repairPersistedUpdaterOutput(next, localStats, new Date().toISOString());
+              await Helper.writeJsonAtomic(config.outputPath, repaired);
             }
           }
         } catch {
@@ -247,11 +223,144 @@ function createService(context = {}) {
     await idleStatsRecheckPromise;
   };
 
+  const buildIdleStatusContent = async (options = {}) => {
+    const idleBase = await readIdleStatusBase();
+    const persistedBacklogMessages = Number(controlStore.getLiveBacklogMessageCount?.() || 0);
+    const inMemoryBacklogMessages = Number(liveBuffer.length || 0);
+    const backlog = Math.max(0, persistedBacklogMessages + inMemoryBacklogMessages);
+    const topSnapshot = await readIdleTopSnapshot();
+    let report = await Helper.readJsonIfExists(config.outputPath);
+    let reportSummary = mergePersistedSummaryFields(
+      report?.summary && typeof report.summary === 'object' ? report.summary : {},
+      report?.runtime?.reportSummary && typeof report.runtime.reportSummary === 'object'
+        ? report.runtime.reportSummary
+        : {}
+    );
+    const reportMetadata = report?.metadata || {};
+    const artifactStats = reportMetadata?.artifactStats || {};
+    const guildCreatedAtMs = Number(idleBase.guildCreatedAtMs || 0) || null;
+    const suppressTopChannels = Boolean(getActiveSingleChannelModeChannelId());
+    const topIgnoredIds = getActiveIgnoredIds();
+    const topAmounts = getActiveTopAmounts();
+    const useCompactMode = Boolean(getActiveCompactMode());
+
+    if (shouldAwaitIdleStatsRepair(reportSummary, topSnapshot)) {
+      await ensureIdleStatsRecheck();
+      report = await Helper.readJsonIfExists(config.outputPath);
+      reportSummary = mergePersistedSummaryFields(
+        report?.summary && typeof report.summary === 'object' ? report.summary : {},
+        report?.runtime?.reportSummary && typeof report.runtime.reportSummary === 'object'
+          ? report.runtime.reportSummary
+          : {}
+      );
+    }
+
+    const runtimeStats = report?.runtime?.stats || {};
+    const displayStats = mergeStatusDisplayStats({
+      stats: {
+        totalMessages: idleBase.baseTotalMessages,
+        historyMessagesScanned: Math.max(
+          idleBase.baseTotalMessages,
+          Number(runtimeStats?.historyMessagesScanned || 0)
+        ),
+        liveMessagesApplied: 0,
+        totalEstimatedBytes: runtimeStats?.totalEstimatedBytes,
+        attachmentCount: runtimeStats?.attachmentCount,
+        attachmentBytes: runtimeStats?.attachmentBytes,
+        attachmentImageCount: runtimeStats?.attachmentImageCount,
+        attachmentImageBytes: runtimeStats?.attachmentImageBytes,
+        attachmentVideoCount: runtimeStats?.attachmentVideoCount,
+        attachmentVideoBytes: runtimeStats?.attachmentVideoBytes,
+        attachmentOtherCount: runtimeStats?.attachmentOtherCount,
+        attachmentOtherBytes: runtimeStats?.attachmentOtherBytes,
+        gifCount: runtimeStats?.gifCount,
+        gifBytes: runtimeStats?.gifBytes,
+        stickerCount: runtimeStats?.stickerCount,
+        stickerBytes: runtimeStats?.stickerBytes,
+        emojiCount: runtimeStats?.emojiCount,
+        reactionEmojiCount: runtimeStats?.reactionEmojiCount,
+        uniqueEmojiCount: runtimeStats?.uniqueEmojiCount,
+        uniqueEmojiAssetBytes: runtimeStats?.uniqueEmojiAssetBytes,
+        apiPayloadBytes: runtimeStats?.apiPayloadBytes
+      },
+      reportSummary,
+      artifactStats,
+      totalMessagesOverride: Math.max(
+        idleBase.baseTotalMessages,
+        Number(reportSummary?.totalMessages || 0),
+        Math.max(0, Number(runtimeStats?.historyMessagesScanned || 0)) +
+          Math.max(0, Number(runtimeStats?.liveMessagesApplied || 0))
+      )
+    });
+
+    const firstKnownScanStartMs = await readFirstKnownScanStartMs(
+      config.statePath,
+      config.messagesRootPath
+    );
+    const liveCountLabel = backlog > 0
+      ? `${backlog}${getActiveScanPromise() ? '' : '+'}`
+      : '0';
+
+    const phaseOverride = String(options.phaseOverride || '').trim();
+    const idleElapsedSeconds = Math.max(
+      1,
+      Math.floor((Math.max(Number(idleBase.scanFinishedAtMs || 0), Number(idleBase.scanStartedAtMs || 0)) - Number(idleBase.scanStartedAtMs || 0)) / 1000)
+    );
+    const idlePhaseLabel = `Idle - Reached after ${Helper.formatElapsedDuration(idleElapsedSeconds)}`;
+    const phaseLabel = phaseOverride || idlePhaseLabel;
+    const usesFrozenIdleElapsed = phaseLabel.toLowerCase().startsWith('idle -');
+
+    return buildStatusContent({
+      guildName: idleBase.guildName || report?.guild?.name || 'Unknown Guild',
+      guildCreatedAtMs,
+      phase: phaseLabel,
+      startedAt: options.startedAtOverride || idleBase.scanStartedAtMs || firstKnownScanStartMs || Date.now(),
+      phaseElapsedAtMs: options.phaseElapsedAtOverride !== undefined
+        ? options.phaseElapsedAtOverride
+        : (usesFrozenIdleElapsed ? idleBase.scanFinishedAtMs : undefined),
+      suppressScanRate: options.suppressScanRateOverride !== undefined
+        ? Boolean(options.suppressScanRateOverride)
+        : false,
+      stats: displayStats,
+      channelsDone: options.channelsDoneOverride !== undefined
+        ? options.channelsDoneOverride
+        : Number(reportSummary?.channelCount || 0),
+      channelsTotal: options.channelsTotalOverride !== undefined
+        ? options.channelsTotalOverride
+        : Number(reportSummary?.channelCount || 0),
+      queueSize: 0,
+      liveSentMessages: options.liveSentMessagesOverride !== undefined
+        ? options.liveSentMessagesOverride
+        : liveCountLabel,
+      targetRps: options.targetRpsOverride !== undefined ? options.targetRpsOverride : null,
+      rateLimitPressurePct: options.rateLimitPressurePctOverride !== undefined ? options.rateLimitPressurePctOverride : null,
+      threadsDone: options.threadsDoneOverride !== undefined
+        ? options.threadsDoneOverride
+        : Number(reportSummary?.threadCount || 0),
+      threadsTotal: options.threadsTotalOverride !== undefined
+        ? options.threadsTotalOverride
+        : Number(reportSummary?.threadCount || 0),
+      suppressTopChannels,
+      scopeChannelId: getActiveSingleChannelModeChannelId(),
+      scopeCreatedAtMs: null,
+      topIgnoredIds,
+      forceCompactMode: useCompactMode,
+      topCustomEmojiOnly: Boolean(getActiveTopCustomEmojiOnly()),
+      topAmounts,
+      topEmojiEntries: Array.isArray(topSnapshot?.emojis) ? topSnapshot.emojis : [],
+      topLocationEntries: Array.isArray(topSnapshot?.channels) ? topSnapshot.channels : [],
+      topReactedMessageEntries: Array.isArray(topSnapshot?.reacted) ? topSnapshot.reacted : [],
+      topPosterEntries: [],
+      reportSummary
+    });
+  };
+
   const updateIdleStatusMessage = async () => {
     if (idleStatusUpdateInFlight || getActiveScanPromise() || isShuttingDown()) {
       return;
     }
 
+    idleStatusUpdatePromise = (async () => {
     const now = Date.now();
     const minIntervalMs = 60_000;
     if (!idleStatusDirty && (now - idleStatusLastUpdatedAt) < minIntervalMs) {
@@ -265,94 +374,7 @@ function createService(context = {}) {
         return;
       }
 
-      const idleBase = await readIdleStatusBase();
-      const persistedBacklogMessages = Number(controlStore.getLiveBacklogMessageCount?.() || 0);
-      const inMemoryBacklogMessages = Number(liveBuffer.length || 0);
-      const backlog = Math.max(0, persistedBacklogMessages + inMemoryBacklogMessages);
-      const topSnapshot = await readIdleTopSnapshot();
-      let report = await Helper.readJsonIfExists(config.outputPath);
-      let reportSummary = report?.summary || report?.runtime?.reportSummary || {};
-      const reportMetadata = report?.metadata || {};
-      const artifactStats = reportMetadata?.artifactStats || {};
-      const guildCreatedAtMs = Number(idleBase.guildCreatedAtMs || 0) || null;
-      const suppressTopChannels = Boolean(getActiveSingleChannelModeChannelId());
-      const topIgnoredIds = getActiveIgnoredIds();
-      const topAmounts = getActiveTopAmounts();
-      const useCompactMode = Boolean(getActiveCompactMode());
-
-      if (shouldAwaitIdleStatsRepair(reportSummary, topSnapshot)) {
-        await ensureIdleStatsRecheck();
-        report = await Helper.readJsonIfExists(config.outputPath);
-        reportSummary = report?.summary || report?.runtime?.reportSummary || {};
-      }
-
-      const runtimeStats = report?.runtime?.stats || {};
-      const currentTotalMessages = Math.max(
-        idleBase.baseTotalMessages,
-        Number(reportSummary?.totalMessages || 0),
-        Math.max(0, Number(runtimeStats?.historyMessagesScanned || 0)) +
-          Math.max(0, Number(runtimeStats?.liveMessagesApplied || 0))
-      );
-
-      const firstKnownScanStartMs = await readFirstKnownScanStartMs(config.statePath, config.snapshotPath);
-      const liveCountLabel = backlog > 0
-        ? `${backlog}${getActiveScanPromise() ? '' : '+'}`
-        : '0';
-
-      const content = buildStatusContent({
-        guildName: idleBase.guildName || report?.guild?.name || 'Unknown Guild',
-        guildCreatedAtMs,
-        phase: `Idle - Reached after ${formatIdleReachedAfter(idleBase.scanStartedAtMs, idleBase.scanFinishedAtMs)}`,
-        startedAt: idleBase.scanStartedAtMs || firstKnownScanStartMs || Date.now(),
-        stats: {
-          totalMessages: currentTotalMessages,
-          historyMessagesScanned: currentTotalMessages,
-          liveMessagesApplied: 0,
-          totalEstimatedBytes: Number(reportSummary?.totalEstimatedBytes || runtimeStats?.totalEstimatedBytes || 0),
-          attachmentCount: Number(reportSummary?.attachmentCount || runtimeStats?.attachmentCount || 0),
-          attachmentBytes: Number(reportSummary?.attachmentBytes || runtimeStats?.attachmentBytes || 0),
-          attachmentImageCount: Number(reportSummary?.attachmentImageCount || runtimeStats?.attachmentImageCount || 0),
-          attachmentImageBytes: Number(reportSummary?.attachmentImageBytes || runtimeStats?.attachmentImageBytes || 0),
-          attachmentVideoCount: Number(reportSummary?.attachmentVideoCount || runtimeStats?.attachmentVideoCount || 0),
-          attachmentVideoBytes: Number(reportSummary?.attachmentVideoBytes || runtimeStats?.attachmentVideoBytes || 0),
-          attachmentOtherCount: Number(reportSummary?.attachmentOtherCount || runtimeStats?.attachmentOtherCount || 0),
-          attachmentOtherBytes: Number(reportSummary?.attachmentOtherBytes || runtimeStats?.attachmentOtherBytes || 0),
-          gifCount: Number(reportSummary?.gifCount || runtimeStats?.gifCount || 0),
-          gifBytes: Number(reportSummary?.gifBytes || runtimeStats?.gifBytes || 0),
-          stickerCount: Number(reportSummary?.stickerCount || runtimeStats?.stickerCount || 0),
-          stickerBytes: Number(reportSummary?.stickerBytes || runtimeStats?.stickerBytes || 0),
-          emojiCount: Number(reportSummary?.emojiCount || runtimeStats?.emojiCount || 0),
-          reactionEmojiCount: Number(reportSummary?.reactionEmojiCount || runtimeStats?.reactionEmojiCount || 0),
-          uniqueEmojiCount: Number(reportSummary?.uniqueEmojiCount || runtimeStats?.uniqueEmojiCount || 0),
-          uniqueEmojiAssetBytes: Number(
-            reportSummary?.uniqueEmojiAssetBytes ||
-            reportSummary?.uniqueEmojiBytes ||
-            artifactStats?.uniqueEmojiAssetBytes ||
-            runtimeStats?.uniqueEmojiAssetBytes ||
-            0
-          ),
-          apiPayloadBytes: Number(reportSummary?.apiPayloadBytes || runtimeStats?.apiPayloadBytes || 0)
-        },
-        channelsDone: Number(reportSummary?.channelCount || 0),
-        channelsTotal: Number(reportSummary?.channelCount || 0),
-        queueSize: 0,
-        liveSentMessages: liveCountLabel,
-        targetRps: null,
-        rateLimitPressurePct: null,
-        threadsDone: Number(reportSummary?.threadCount || 0),
-        threadsTotal: Number(reportSummary?.threadCount || 0),
-        suppressTopChannels,
-        scopeChannelId: getActiveSingleChannelModeChannelId(),
-        scopeCreatedAtMs: null,
-        topIgnoredIds,
-        forceCompactMode: useCompactMode,
-        topCustomEmojiOnly: Boolean(getActiveTopCustomEmojiOnly()),
-        topAmounts,
-        topEmojiEntries: Array.isArray(topSnapshot?.emojis) ? topSnapshot.emojis : [],
-        topLocationEntries: Array.isArray(topSnapshot?.channels) ? topSnapshot.channels : [],
-        topReactedMessageEntries: Array.isArray(topSnapshot?.reacted) ? topSnapshot.reacted : [],
-        topPosterEntries: []
-      });
+      const content = await buildIdleStatusContent();
 
       const channel = await client.channels.fetch(statusTarget.channelId);
       if (!channel?.isTextBased?.()) {
@@ -367,9 +389,21 @@ function createService(context = {}) {
     } finally {
       idleStatusUpdateInFlight = false;
     }
+    })();
+
+    try {
+      await idleStatusUpdatePromise;
+    } finally {
+      idleStatusUpdatePromise = null;
+    }
   };
 
   const runIdleStartupCatchup = async () => {
+    if (idleStartupCatchupPromise) {
+      return idleStartupCatchupPromise;
+    }
+
+    idleStartupCatchupPromise = (async () => {
     const checkpoints = await readScanState(config.checkpointsPath);
     const checkpointEntries = Object.values(checkpoints).filter((cp) => cp?.id && cp?.newestSeenId);
     if (!checkpointEntries.length) {
@@ -423,6 +457,13 @@ function createService(context = {}) {
     if (catchupCount > 0) {
       logger.info(`Idle startup catchup (startup-only) added ${catchupCount} message(s) to live backlog.`);
     }
+    })();
+
+    try {
+      return await idleStartupCatchupPromise;
+    } finally {
+      idleStartupCatchupPromise = null;
+    }
   };
 
   const runIdleEmojiSyncMaintenanceTick = async (trigger = 'interval') => {
@@ -430,6 +471,7 @@ function createService(context = {}) {
       return;
     }
 
+    idleEmojiSyncPromise = (async () => {
     idleEmojiSyncInFlight = true;
     try {
       const result = await runIdleEmojiSyncMaintenance({
@@ -437,6 +479,10 @@ function createService(context = {}) {
         client,
         shouldCancel: () => isShuttingDown() || Boolean(getActiveScanPromise())
       });
+
+      if (isShuttingDown()) {
+        return;
+      }
 
       if (!result?.applied) {
         return;
@@ -467,6 +513,13 @@ function createService(context = {}) {
       logger.warn(`emoji-sync idle maintenance failed: ${error.message}`);
     } finally {
       idleEmojiSyncInFlight = false;
+    }
+    })();
+
+    try {
+      await idleEmojiSyncPromise;
+    } finally {
+      idleEmojiSyncPromise = null;
     }
   };
 
@@ -507,6 +560,25 @@ function createService(context = {}) {
       clearInterval(idleStatusUpdateInterval);
       idleStatusUpdateInterval = null;
     }
+  };
+
+  const awaitIdleWorkDrain = async (timeoutMs = 10_000) => {
+    const pending = [
+      idleStartupCatchupPromise,
+      idleEmojiSyncPromise,
+      idleStatusUpdatePromise,
+      idleStatsRecheckPromise,
+      flushPromise
+    ].filter(Boolean);
+
+    if (!pending.length) {
+      return;
+    }
+
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((resolve) => setTimeout(resolve, Math.max(250, Number(timeoutMs || 10_000))))
+    ]);
   };
 
   const startReadyIntervals = () => {
@@ -586,27 +658,13 @@ function createService(context = {}) {
     refreshIdleScopeFromCheckpoints,
     startReadyIntervals,
     stopIntervals,
+    awaitIdleWorkDrain,
+    buildIdleStatusContent,
     recordIdleMessage,
     recordObservedLiveRecord,
     handleIdleDeletion,
     clearBufferedLiveState
   };
-}
-
-function formatIdleReachedAfter(scanStartedAtMs, scanFinishedAtMs) {
-  const started = Number(scanStartedAtMs || 0);
-  const finished = Number(scanFinishedAtMs || 0);
-  const elapsedSeconds = Math.max(1, Math.floor((Math.max(finished, started) - started) / 1000));
-  const hours = Math.floor(elapsedSeconds / 3600);
-  const minutes = Math.floor((elapsedSeconds % 3600) / 60);
-  const seconds = elapsedSeconds % 60;
-  if (hours > 0) {
-    return `${hours}h ${minutes}m ${seconds}s`;
-  }
-  if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
-  }
-  return `${seconds}s`;
 }
 
 module.exports = {

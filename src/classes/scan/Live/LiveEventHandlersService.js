@@ -29,12 +29,7 @@ function createLiveEventHandlers(context = {}) {
     updateTopLocationStats,
     updateTopReactedMessages,
     decrementCheckpointFromRecord,
-    runningStats,
-    scanCommandName,
-    maxDynamicRps,
-    enableInternalRateCommand,
-    getRequestPacer,
-    getPermissionsBitField
+    runningStats
   } = context;
 
   const removeAccountedRecord = (entry) => {
@@ -111,53 +106,6 @@ function createLiveEventHandlers(context = {}) {
     store.queueMessage(persisted);
     store.touchRunUpdatedAt();
 
-    if (message.guildId !== config.guildId || !message.content || message.author?.bot) {
-      return;
-    }
-
-    if (!enableInternalRateCommand) {
-      return;
-    }
-
-    const content = message.content.trim();
-    const parts = content.split(/\s+/g).filter(Boolean);
-    const commandLower = scanCommandName.toLowerCase();
-
-    if (parts[0]?.toLowerCase() !== commandLower || parts[1]?.toLowerCase() !== 'set' || parts[2]?.toLowerCase() !== 'rate') {
-      return;
-    }
-
-    const PermissionsBitField = getPermissionsBitField();
-    const memberPerms = message.member?.permissions;
-    const isMod = Boolean(
-      memberPerms?.has(PermissionsBitField.Flags.ManageGuild) ||
-      memberPerms?.has(PermissionsBitField.Flags.Administrator)
-    );
-
-    if (!isMod) {
-      void message.reply('You need Manage Guild or Administrator permission to change scan speed.');
-      return;
-    }
-
-    if (parts.length < 4) {
-      void message.reply(`Usage: \`${scanCommandName} set rate rps:<1-${maxDynamicRps}>\``);
-      return;
-    }
-
-    const requestedRps = Number(parts[3]);
-    if (!Number.isFinite(requestedRps) || requestedRps < 1 || requestedRps > maxDynamicRps) {
-      void message.reply(`Invalid speed. Use a value between 1 and ${maxDynamicRps}.`);
-      return;
-    }
-
-    const requestPacer = getRequestPacer();
-    const changed = requestPacer?.setRequestsPerSecond?.(requestedRps);
-    if (!changed) {
-      void message.reply('Failed to update scan speed.');
-      return;
-    }
-
-    void message.reply(`Scan speed updated to ${requestPacer.getRequestsPerSecond().toFixed(2)} req/sec (max ${maxDynamicRps}).`);
   };
 
   const onMessageDelete = (message) => {

@@ -1441,16 +1441,90 @@ function createApplicationEmojiSyncer(context = {}) {
       }
 
       while (passes < maxPasses && (Date.now() - startedAtMs) < maxDurationMs) {
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
+
         passes += 1;
         await refreshApplicationEmojiIndex();
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
         await refreshServerEmojiIndex({ force: false });
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
         queueServerAvailableSourceDeletes(desiredBySource);
 
         await queueEvictionsForCapacity(desiredBySource, 0);
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
         deleted += await processQueuedDeletions({ maxDeletes: 1, force: forceDelete });
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
 
         let passCreated = 0;
         for (const desired of [...deferredCreatesBySource.values()]) {
+          if (shouldAbortSync()) {
+            await persistSyncStateNow();
+            return {
+              applied: false,
+              reason: 'cancelled',
+              passes,
+              created,
+              deleted,
+              remainingDeferredCreates: deferredCreatesBySource.size,
+              remainingQueuedDeletes: queuedDeleteOrder.length
+            };
+          }
+
           const desiredSourceId = String(desired?.sourceId || '').trim();
           if (desiredSourceId && isServerEmojiAvailable(desiredSourceId)) {
             const mappedId = String(sourceToAppEmojiId.get(desiredSourceId) || '').trim();
@@ -1463,6 +1537,18 @@ function createApplicationEmojiSyncer(context = {}) {
 
           try {
             await ensureApplicationEmojiForSource(desired);
+            if (shouldAbortSync()) {
+              await persistSyncStateNow();
+              return {
+                applied: false,
+                reason: 'cancelled',
+                passes,
+                created,
+                deleted,
+                remainingDeferredCreates: deferredCreatesBySource.size,
+                remainingQueuedDeletes: queuedDeleteOrder.length
+              };
+            }
             dropDeferredCreateIfSatisfied(desired);
             passCreated += 1;
           } catch (error) {
@@ -1479,7 +1565,31 @@ function createApplicationEmojiSyncer(context = {}) {
         created += passCreated;
 
         await queueEvictionsForCapacity(desiredBySource, 0);
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
         deleted += await processQueuedDeletions({ maxDeletes: 1, force: forceDelete });
+        if (shouldAbortSync()) {
+          await persistSyncStateNow();
+          return {
+            applied: false,
+            reason: 'cancelled',
+            passes,
+            created,
+            deleted,
+            remainingDeferredCreates: deferredCreatesBySource.size,
+            remainingQueuedDeletes: queuedDeleteOrder.length
+          };
+        }
         flushDeferredCreateCapacityLog({ force: false });
         schedulePersistSyncState();
 

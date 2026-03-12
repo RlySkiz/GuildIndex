@@ -34,7 +34,13 @@ async function runHistoryBackfillQueue(params = {}) {
       name: channel.name,
       createdTimestamp: Number(channel.createdTimestamp || Date.now())
     });
-    maybeLogConsoleProgress(historyBackfill.formatPhase());
+    if (channelsDoneState.value === 0) {
+      await phaseStatusUpdater.update({
+        phase: historyBackfill.formatPhase(),
+        force: true
+      });
+    }
+    maybeLogConsoleProgress(historyBackfill.formatPhase(), channelsDoneState.value === 0);
 
     const report = await scanChannel(channel, threadMap, requestPacer, scanOptions);
     if (shouldCancelScan()) {
@@ -76,7 +82,8 @@ async function runStartupDeltaAndPrepareQueue(params = {}) {
     historyBackfillChannelsTotalState,
     historyBackfill,
     activateBackfillChannel,
-    startupBacklogRecords = []
+    startupBacklogRecords = [],
+    phaseStatusUpdater
   } = params;
 
   let startupDelta = {
@@ -96,14 +103,27 @@ async function runStartupDeltaAndPrepareQueue(params = {}) {
     let lastStartupDeltaProgressAt = 0;
     startupDelta = await history.runStartupDeltaBackfill(guild, allChannels, threadMap, requestPacer, {
       ...scanOptions,
+      getStoredHeadBoundaryIds: flow.getStoredHeadBoundaryIds,
+      resolveCheckpointHeadBoundaryAnchorId: flow.resolveCheckpointHeadBoundaryAnchorId,
       readRecentStoredMessageRecordsFromShards,
       resolveCheckpointNewestSeenId: flow.resolveCheckpointNewestSeenId,
       loadFirstBoundaryForLocation: flowRuntimeFacadeService.loadFirstBoundaryForLocation,
       fetchMessagesAfter: flowRuntimeFacadeService.fetchMessagesAfter,
+      fetchMessagesFromHeadUntilBoundary: flowRuntimeFacadeService.fetchMessagesFromHeadUntilBoundary,
+      fetchMessageIfExists: flowRuntimeFacadeService.fetchMessageIfExists,
       recordDeltaBoundaryNewestCandidate: flow.recordDeltaBoundaryNewestCandidate,
+      recordLastScannedCandidate: flow.recordLastScannedCandidate,
       persistFirstBoundaryForLocation: flowRuntimeFacadeService.persistFirstBoundaryForLocation,
+      findLocationSnapshotFallbackBoundary: params.findLocationSnapshotFallbackBoundary,
       runQuickDeletionSweepForLocation: (locationRef, locationId, recentRecordsByLocation, storeRef, parentId = null) =>
-        history.runQuickDeletionSweepForLocation(locationRef, locationId, recentRecordsByLocation, storeRef, parentId),
+        history.runQuickDeletionSweepForLocation(
+          locationRef,
+          locationId,
+          recentRecordsByLocation,
+          storeRef,
+          parentId,
+          { messagesRootPath: scanOptions.messagesRootPath }
+        ),
       queueReadStateRecord: flow.queueReadStateRecord,
       getThreadApiMessageCount: history.getThreadApiMessageCount,
       tryJoinThread: flowRuntimeFacadeService.tryJoinThread,
@@ -139,9 +159,16 @@ async function runStartupDeltaAndPrepareQueue(params = {}) {
     ignoredIds,
     onlyChannelId,
     liveCaptureState,
-    threadMap
+    threadMap,
+    startupBacklogRecords
   });
-  const queueSummary = history.summarizeHistoryBackfillQueue(historyBackfillQueue, store, ignoredIds, onlyChannelId);
+  const queueSummary = history.summarizeHistoryBackfillQueue(allChannels, store, {
+    ignoredIds,
+    onlyChannelId,
+    liveCaptureState,
+    threadMap,
+    startupBacklogRecords
+  });
   historyBackfillChannelsTotalState.value = Number(queueSummary.total || 0);
 
   await initPhaseStatusService.updateInitializationPhase(
@@ -173,6 +200,12 @@ async function runStartupDeltaAndPrepareQueue(params = {}) {
 
   if (firstBackfillChannel) {
     activateBackfillChannel(firstBackfillChannel);
+    if (phaseStatusUpdater?.update) {
+      await phaseStatusUpdater.update({
+        phase: historyBackfill.formatPhase(),
+        force: true
+      });
+    }
   }
 
   historyBackfill.startStatusLoop(() => {

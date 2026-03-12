@@ -29,7 +29,7 @@ function createStatusHeartbeatService(context = {}) {
 
   const updateStatus = async (statusReporter, payload, force = false) => {
     latestStatusPayload = payload;
-    void persistRuntimeSnapshot({ force });
+    await persistRuntimeSnapshot({ force });
     await statusReporter.update(payload, force);
   };
 
@@ -56,7 +56,7 @@ function createStatusHeartbeatService(context = {}) {
       try {
         const payload = touchStatusPayloadTimestamp(latestStatusPayload);
         latestStatusPayload = payload;
-        await statusReporter.update(payload, false);
+        await statusReporter.update(payload, false, { heartbeat: true });
       } catch {
       } finally {
         heartbeatInFlight = false;

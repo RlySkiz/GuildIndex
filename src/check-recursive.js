@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { DebugLogger } = require('./util/DebugLogger');
 
 const ROOT = path.resolve(__dirname, '..');
 const TARGET_DIRS = [
@@ -8,6 +9,7 @@ const TARGET_DIRS = [
 ];
 const JS_EXTENSIONS = new Set(['.js', '.cjs']);
 const REQUIRE_REGEX = /require\(\s*['"](.+?)['"]\s*\)/g;
+const logger = new DebugLogger({ scope: 'check' });
 
 function shouldSkipPath(targetPath) {
   const normalized = targetPath.split(path.sep).join('/');
@@ -139,14 +141,14 @@ function main() {
   const graph = buildDependencyGraph(files);
   const cycles = detectCycles(graph);
   if (cycles.length > 0) {
-    console.error('Circular local require() dependencies detected:');
+    logger.error('Circular local require() dependencies detected:');
     for (const cycle of cycles) {
-      console.error(`- ${cycle.map(formatRelative).join(' -> ')}`);
+      logger.error(`- ${cycle.map(formatRelative).join(' -> ')}`);
     }
     process.exit(1);
   }
 
-  console.log(`Checked ${files.length} files. No syntax errors or local require() cycles detected.`);
+  logger.info(`Checked ${files.length} files. No syntax errors or local require() cycles detected.`);
 }
 
 main();

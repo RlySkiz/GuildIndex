@@ -5,7 +5,7 @@ const {
   GatewayIntentBits,
   PermissionsBitField
 } = require('discord.js');
-const { Storage } = require('./classes/storage/Storage');
+const storage = require('./classes/storage/Storage');
 const { DebugLogger } = require('./util/DebugLogger');
 const { Helper } = require('./util/Helper');
 const { buildStatusContent } = require('./classes/scan/Status/buildStatusContent');
@@ -15,35 +15,16 @@ const { createRunStateService } = require('./classes/scan/Bootstrap/RunStateServ
 const { runScanPhases } = require('./classes/scan/Bootstrap/RunScanPhasesService');
 
 const {
-  pacing,
-  observer,
-  status,
-  live,
-  top,
   flow,
-  history,
   emoji,
-  stats,
   files,
   RequestPacer,
-  executeWithRateLimitRetry,
-  createRateControlService,
-  flowRuntimeFacadeService,
-  runningStatsFacadeService,
   runtimeBootstrapService,
-  liveReportProjectionService,
-  analyzeMessageArtifacts,
-  createMessageRecord,
-  buildCustomEmojiUrl
+  sessionShared,
+  phaseShared,
 } = createServiceHub();
-const storage = new Storage();
 
 async function runGuildScan(config) {
-  const scanExecutionContext = await flow.createScanExecutionContext(config, {
-    Client,
-    GatewayIntentBits,
-    PersistentScanStore: storage.PersistentScanStore
-  });
   const {
     ownsClient,
     client,
@@ -58,7 +39,15 @@ async function runGuildScan(config) {
     getCancelled,
     markCancellationRequested,
     removeSignalListeners
-  } = scanExecutionContext;
+  } = await flow.createScanExecutionContext(config, {
+    Client,
+    GatewayIntentBits,
+    PersistentScanStore: storage.PersistentScanStore
+  });
+
+  if (typeof config.onScanStoreReady === 'function') {
+    config.onScanStoreReady(store);
+  }
 
   const {
     runningStats,
@@ -89,25 +78,7 @@ async function runGuildScan(config) {
     historyBackfillChannelsState: scanRunState.historyBackfillChannelsState,
     channelState: scanRunState.channelState,
     scopeState: scanRunState.scopeState,
-    shared: {
-      observer,
-      status,
-      live,
-      top,
-      flow,
-      history,
-      emoji,
-      stats,
-      files,
-      RequestPacer,
-      createRateControlService,
-      executeWithRateLimitRetry,
-      runningStatsFacadeService,
-      liveReportProjectionService,
-      analyzeMessageArtifacts,
-      buildCustomEmojiUrl,
-      createMessageRecord
-    }
+    shared: sessionShared
   });
   return runScanPhases({
     config,
@@ -136,17 +107,7 @@ async function runGuildScan(config) {
       enqueueEmojiAssetSizeResolutionFromArtifacts,
       flushEmojiAssetSizeResolution
     },
-    shared: {
-      live,
-      top,
-      flow,
-      history,
-      stats,
-      files,
-      executeWithRateLimitRetry,
-      flowRuntimeFacadeService,
-      liveReportProjectionService
-    },
+    shared: phaseShared,
     shouldCancelScan,
     persistRuntimeSnapshot,
     removeSignalListeners
@@ -159,7 +120,7 @@ async function runIdleEmojiSyncMaintenance(config = {}) {
     RequestPacer,
     DebugLogger,
     createApplicationEmojiSyncer: emoji.createApplicationEmojiSyncer,
-    readTopEmojiSeedFromOutput: files.FileService.readTopEmojiSeedFromOutput
+    readTopEmojiSeedFromOutput: files.readTopEmojiSeedFromOutput
   });
 }
 
